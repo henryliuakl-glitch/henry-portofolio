@@ -45,9 +45,9 @@ function sign(d,l,title,sub){const p=pos(d,l),g=new T.Group();g.position.copy(p)
 const stops=[
 {z:12,title:'Research',name:'A foundation in science',metric:'MSc Physics · 2023',copy:'Machine learning and computational materials research at Harbin Institute of Technology. A second-author SCI publication and a master’s thesis.',href:'#research'},
 {z:38,title:'Experience',name:'From research to practical work',metric:'2023–2025',copy:'A-Level physics teaching in English and hands-on swimming pool and residential facilities maintenance in Auckland.',href:'#experience'},
-{z:65,title:'CuS Academy',name:'CuS Academy',metric:'100+ students served',copy:'Digital question banks, automated test generation, virtual laboratories and notebooks. 704 social followers and 53 registered accounts.',href:'#work'},
-{z:86,title:'Sine Driving',name:'Sine Driving School',metric:'1,000+ learners served',copy:'Content-led driving education brand with 2,766 Xiaohongshu followers and approximately 17,000 likes and saves.',href:'#work'},
-{z:118,title:'SafeInNZ',name:'Digital products & search',metric:'343 registered accounts',copy:'Theory quizzes, test routes, digital logbooks and AI tutor. Recorded first-page Google visibility and inclusion in a five-school ChatGPT recommendation test.',href:'#work'},
+{z:65,title:'CuS Academy',name:'CuS Academy',metric:'100+ students served',copy:'Digital question banks, automated test generation, virtual laboratories and notebooks. 704 social followers and 53 registered accounts.',href:'#cus-case'},
+{z:86,title:'Sine Driving',name:'Sine Driving School',metric:'1,000+ learners served',copy:'Content-led driving education brand with 2,766 Xiaohongshu followers and approximately 17,000 likes and saves.',href:'#sine-case'},
+{z:118,title:'SafeInNZ',name:'Digital products & search',metric:'343 registered accounts',copy:'Theory quizzes, test routes, digital logbooks and AI tutor. Recorded first-page Google visibility and inclusion in a five-school ChatGPT recommendation test.',href:'#safeinnz-case'},
 {z:150,title:'Contact',name:'Let’s talk.',metric:'Auckland, New Zealand',copy:'Open to full-time opportunities in business operations, digital growth and applied AI. Explore the full portfolio or get in touch.',href:'#contact'}
 ].map((s,i)=>({...s,d:nearest(i===3?18:i===1?6:i===2?10:i===4?6:0,s.z)}));
 const beaconMat=M('#68f7db',{emissive:'#22bba8',emissiveIntensity:1.4});const beacons=[];
@@ -133,7 +133,7 @@ scene.updateMatrixWorld(true);const staticGroups=new Map();scene.traverse(o=>{if
 for(const objects of staticGroups.values()){if(objects.length<4)continue;const first=objects[0],batch=new T.InstancedMesh(first.geometry,first.material,objects.length);batch.castShadow=first.castShadow;batch.receiveShadow=true;objects.forEach((o,i)=>{batch.setMatrixAt(i,o.matrixWorld);o.removeFromParent()});scene.add(batch)}
 const player=makeCar('#bccac8',true);player.g.scale.setScalar(1.10);const traffic=[{d:35,s:7,c:'#bf805d'},{d:80,s:5,c:'#819ba3'},{d:126,s:6,c:'#dbb77b'}].map(o=>({...o,...makeCar(o.c)}));
 let dist=5,lane=1.68,vel=0,steer=0,auto=false,paused=false,visited=new Set(),awards=new Set(),contacts=0,impact=0,cooldown=0,elapsed=0,wait=0,green=false,feedback=0,keys=new Set(),held=new Set(),opened=-1,visible=true,raf=0,last=0;
-const card=$('drive-card'),autoBtn=$('drive-auto'),clamp=T.MathUtils.clamp,lerp=T.MathUtils.lerp;
+const card=$('drive-card'),autoBtn=$('drive-auto'),clamp=T.MathUtils.clamp,lerp=T.MathUtils.lerp;$('drive-link').addEventListener('click',()=>{document.querySelector('[data-filter="all"]')?.click();const id=$('drive-link').hash.slice(1);const target=document.getElementById(id);target?.classList.add('shown')});
 const challenges=[{id:'merge',d:stops[1].d,limit:35,label:'MERGE / KEEP LEFT'},{id:'signal',d:signalD,limit:25,label:'SIGNALS / WAIT FOR GREEN'},{id:'roundabout',d:stops[3].d,limit:30,label:'ROUNDABOUT / SLOW DOWN'}];
 function msg(t){$('drive-feedback').textContent=t;$('drive-feedback').hidden=false;feedback=3}
 function award(id){if(!awards.has(id)){awards.add(id);msg('✓ Safe '+id+' · challenge complete')}}
