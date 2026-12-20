@@ -49,14 +49,14 @@ with ThreadingHTTPServer(('127.0.0.1',0), SimpleHTTPRequestHandler) as server, s
         assert not run()['inside']
     for start in [(1.7,45,0,12),(-1.7,67,3.14159,12),(-11,54.3,1.5708,0),(11,57.7,-1.5708,0)]:
         r=run(1.6,start=start)
-        assert r['vel']==0 and r['contacts']==0
-        assert min(abs(r['pz']-47.3),abs(r['pz']-64.7),abs(abs(r['px'])-8.5))<.1
+        assert r['vel']>1 and r['contacts']==0
     page.keyboard.press('r')
     assert run()["pz"] == -13
     for w,h in [(1280,720),(390,844)]:
         page.set_viewport_size(dict(width=w,height=h))
         page.wait_for_timeout(500)
-        assert page.locator('.hud .help').count()==1
+        assert page.locator('.hud .help').count()==0
+        assert page.locator('#drive-mission').count()==0
         if os.getenv('SHOT_DIR'):
             page.screenshot(path=f"{os.environ['SHOT_DIR']}/{w}.jpg")
     page.locator('#drive a[href="#standard"]').first.click()

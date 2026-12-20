@@ -1,5 +1,5 @@
 import { lighting } from "./light.js";
-import { terrain, foliage, swift, flax, pondShader } from "./art.js";
+import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js";
 import { streets, spur, roadAt, phase, approach } from "./roads.js";
 import { integrate } from "./physics.js";
 // V11 keeps the opening drive and portfolio stops, and raises model, light and contact feedback.
@@ -250,8 +250,41 @@ export async function startDrive() {
   // No lane lines pass through the signal junction.
   for (const [a, b, c, d, axis] of streets) {
     if (axis) rectRoad(a, b, c, d, axis);
-    else flat(b - a, d - c, mat.road, (a + b) / 2, (c + d) / 2, 0.065);
+    else {
+      const x = (a + b) / 2,
+        z = (c + d) / 2;
+      flat(b - a + 2.7, d - c + 2.7, mat.path, x, z, 0.018);
+      flat(b - a + 0.55, d - c + 0.55, mat.curb, x, z, 0.038);
+      flat(b - a, d - c, mat.road, x, z, 0.065);
+    }
   }
+  // Junction mouths keep a curb on the corners, clear of the crossing roads.
+  for (const x of [-48, 0, 48])
+    for (const z of [-26, 56, 96, 144]) {
+      if (x === 0 && z === 96) continue;
+      for (const sx of [-1, 1])
+        for (const sz of [-1, 1]) {
+          flat(1.15, 0.28, mat.curb, x + sx * 4.15, z + sz * 3.55, 0.05);
+          flat(0.28, 1.15, mat.curb, x + sx * 3.55, z + sz * 4.15, 0.05);
+        }
+    }
+  flat(7.4, 12.5, mat.curb, 0, 160.5, 0.05);
+  flat(6.8, 12.5, mat.road, 0, 160.5, 0.068);
+  // Close the open road ends with a curb and a short sidewalk.
+  for (const x of [-48, 48]) {
+    flat(8.2, 1.15, mat.path, x, 148.15, 0.02);
+    flat(7.5, 0.42, mat.curb, x, 147.72, 0.05);
+    flat(8.2, 1.15, mat.path, x, -30.15, 0.02);
+    flat(7.5, 0.42, mat.curb, x, -29.72, 0.05);
+  }
+  for (const z of [-26, 56, 96, 144]) {
+    for (const x of [-52.15, 52.15]) {
+      flat(1.15, 8.2, mat.path, x, z, 0.02);
+      flat(0.42, 7.5, mat.curb, x + (x > 0 ? -0.38 : 0.38), z, 0.05);
+    }
+  }
+  flat(8.2, 1.15, mat.path, 0, -30.15, 0.02);
+  flat(7.5, 0.42, mat.curb, 0, -29.72, 0.05);
   const cover = M("#3a414c", { roughness: 0.55, metalness: 0.35 });
   for (const [x, z] of [
     [1.15, 8],
@@ -290,7 +323,27 @@ export async function startDrive() {
   }
   ringSurface(inner, outer + 1.2, 0.024, mat.path);
   ringSurface(inner, outer + 0.34, 0.043, mat.curb);
-  ringSurface(inner, outer, 0.087, mat.road);
+  ringSurface(inner - 0.15, outer, 0.087, mat.road);
+  // Wide mouths join both circulating lanes to every approach.
+  for (const [x, z, alongZ] of [
+    [0, 96 - 18.5, true],
+    [0, 96 + 18.5, true],
+    [-18.5, 96, false],
+    [18.5, 96, false],
+  ]) {
+    flat(alongZ ? 15.8 : 26, alongZ ? 26 : 15.8, mat.path, x, z, 0.021);
+    flat(alongZ ? 14.6 : 24.6, alongZ ? 24.6 : 14.6, mat.curb, x, z, 0.041);
+    flat(alongZ ? 13.6 : 24.2, alongZ ? 24.2 : 13.6, mat.road, x, z, 0.072);
+  }
+  for (let q = 0; q < 4; q++) {
+    const a = (q * Math.PI) / 2;
+    const cx = Math.sin(a) * 11.1,
+      cz = islandZ + Math.cos(a) * 11.1;
+    const alongZ = q % 2 === 0;
+    flat(alongZ ? 9.2 : 8.4, alongZ ? 8.4 : 9.2, mat.path, cx, cz, 0.02);
+    flat(alongZ ? 8.3 : 7.6, alongZ ? 7.6 : 8.3, mat.curb, cx, cz, 0.04);
+    flat(alongZ ? 7.6 : 8.1, alongZ ? 8.1 : 7.6, mat.road, cx, cz, 0.085);
+  }
   cyl(inner, inner + 0.18, 0.26, mat.curb, 0, 0.145, islandZ, scene, 64);
   cyl(
     inner - 0.29,
@@ -402,7 +455,11 @@ export async function startDrive() {
     return o;
   }
   // Keep the side street clear at the merge entrance.
-  for (const p of spur) straightPatch(...p, 3.2, mat.road, 0.069);
+  for (const p of spur) {
+    straightPatch(...p, 4.4, mat.path, 0.02);
+    straightPatch(...p, 3.7, mat.curb, 0.042);
+    straightPatch(...p, 3.2, mat.road, 0.069);
+  }
   for (const x of [-48, 48])
     for (const z of [56, 96]) {
       for (let j = 0; j < 4; j++)
@@ -803,6 +860,16 @@ export async function startDrive() {
     dummy.updateMatrix();
     batches.get(key).items.push(dummy.matrix.clone());
   }
+  function lakeAmount(x, z) {
+    const u = (x + 23) / 9,
+      v = (127 - z) / 13,
+      a = Math.atan2(v, u),
+      edge = 1 + 0.07 * Math.sin(3 * a) + 0.035 * Math.cos(7 * a);
+    return clampLake((edge - Math.hypot(u, v)) / 0.18);
+  }
+  function clampLake(t) {
+    return Math.max(0, Math.min(1, t));
+  }
   function nearLake(x, z, pad = 0) {
     const u = (x + 23) / 9,
       v = (127 - z) / 13,
@@ -896,41 +963,58 @@ export async function startDrive() {
         }
     }
   }
-  const grassGeo = new T.ConeGeometry(0.07, 0.39, 3);
-  for (let i = 0; i < (mobile ? 1800 : 3500); i++) {
-    let d = rnd() * length,
-      l = (rnd() > 0.5 ? 1 : -1) * (5.4 + rnd() * 4),
-      p = pos(d, l);
-    if (
-      nearCross(p, 5) ||
-      Math.hypot(p.x, p.z - 96) < 14 ||
-      roadAt(p.x, p.z) ||
-      p.z > 145 ||
-      (p.x > 0 && p.z > 15 && p.z < 43)
-    )
-      continue;
-    let idx = Math.floor(rnd() * 4);
-    inst(
-      "grass" + idx,
-      grassGeo,
-      grassM[idx],
-      new T.Vector3(p.x, 0.16, p.z),
-      [0.65 + rnd(), 0.5 + rnd(), 0.6 + rnd()],
-      rnd() * 6.28,
+  const grassGeo = grassClump(T);
+  const grassMats = grassM.map((c) =>
+    M(c.color, { vertexColors: true, side: T.DoubleSide }),
+  );
+  function clearOfRoad(x, z, pad = 2.45) {
+    if (roadAt(x, z) || nearLake(x, z, 0.4)) return false;
+    for (const [dx, dz] of [
+      [pad, 0],
+      [-pad, 0],
+      [0, pad],
+      [0, -pad],
+      [pad * 0.72, pad * 0.72],
+      [-pad * 0.72, pad * 0.72],
+      [pad * 0.72, -pad * 0.72],
+      [-pad * 0.72, -pad * 0.72],
+    ])
+      if (roadAt(x + dx, z + dz)) return false;
+    return !buildingBounds.some(
+      (o) => Math.abs(x - o.x) < o.w + 0.45 && Math.abs(z - o.z) < o.d + 0.45,
     );
-    if (i % 9 === 0)
-      for (let j = 0; j < 3; j++)
+  }
+  const grassStep = mobile ? 0.92 : 0.64;
+  for (let x = -57; x <= 57; x += grassStep) {
+    for (let z = -32; z <= 154; z += grassStep) {
+      const gx = x + (rnd() - 0.5) * grassStep * 0.7,
+        gz = z + (rnd() - 0.5) * grassStep * 0.7;
+      if (
+        !clearOfRoad(gx, gz) ||
+        Math.hypot(gx, gz - 96) < 14.6 ||
+        gz > 152 ||
+        (gx > 0 && gz > 15 && gz < 43)
+      )
+        continue;
+      const idx = Math.floor(rnd() * 4),
+        s = 1.05 + rnd() * 0.55;
+      inst(
+        "grass" + idx,
+        grassGeo,
+        grassMats[idx],
+        new T.Vector3(gx, 0.01, gz),
+        [s, 0.95 + rnd() * 0.45, s],
+        rnd() * 6.28,
+      );
+      if (rnd() < 0.045)
         inst(
           "flower" + (idx % 3),
           leafGeo,
           floral[idx % 3],
-          new T.Vector3(
-            p.x + (rnd() - 0.5) * 0.28,
-            0.38 + rnd() * 0.09,
-            p.z + (rnd() - 0.5) * 0.28,
-          ),
-          [0.095, 0.075, 0.095],
+          new T.Vector3(gx + (rnd() - 0.5) * 0.3, 0.38, gz + (rnd() - 0.5) * 0.3),
+          [0.09, 0.08, 0.09],
         );
+    }
   }
   const fan = flax(T),
     fanMat = M("#ffffff", { vertexColors: true, side: T.DoubleSide });
@@ -970,7 +1054,7 @@ export async function startDrive() {
       nearCross({ z }, 6) ||
       Math.abs(z - 144) < 6 ||
       Math.hypot(x, z - 96) < 15 ||
-      roadAt(x, z) ||
+      !clearOfRoad(x, z, 2.1) ||
       (x > 0 && z > 19 && z < 43)
     )
       continue;
@@ -1206,7 +1290,7 @@ export async function startDrive() {
   }
   pond.closePath();
   const bank = mesh(
-    new T.ShapeGeometry(pond, 48),
+    new T.ShapeGeometry(pond, 72),
     waterEdge,
     waterX,
     0.022,
@@ -1216,25 +1300,32 @@ export async function startDrive() {
   );
   bank.rotation.x = -Math.PI / 2;
   bank.scale.set(1.06, 1.06, 1);
-  const waterUniforms = { time: { value: 0 } };
+  const waterUniforms = {
+    time: { value: 0 },
+    car: { value: new T.Vector2(99, 99) },
+    wet: { value: 0 },
+    push: { value: 0 },
+  };
   const waterMat = new T.ShaderMaterial({
     uniforms: waterUniforms,
-    vertexShader:
-      "varying vec2 p; void main(){p=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+    vertexShader: pondVertex,
     fragmentShader: pondShader,
     side: T.DoubleSide,
+    transparent: true,
+    depthWrite: false,
   });
   const water = mesh(
-    new T.ShapeGeometry(pond, 48),
+    new T.PlaneGeometry(20, 28, mobile ? 28 : 46, mobile ? 36 : 58),
     waterMat,
     waterX,
-    0.031,
+    0.045,
     waterZ,
     scene,
     false,
   );
   water.rotation.x = -Math.PI / 2;
   water.receiveShadow = false;
+  water.renderOrder = 3;
   // Dust / fireflies in the sunlit air, subtle rather than obscuring the road.
   const particleGeo = new T.BufferGeometry(),
     particleCount = mobile ? 48 : 110,
@@ -1588,7 +1679,7 @@ export async function startDrive() {
   }
   garageHouse();
   // Traffic chooses a real roundabout entrance and exit. Positive circulation is clockwise in world coordinates.
-  const trafficColors = ["#bf805d", "#819ba3", "#dbb77b", "#c3b7bc"];
+  const trafficColors = ["#bf805d", "#819ba3", "#dbb77b", "#c3b7bc", "#8aa0b5", "#c9846a"];
   function trafficRoute(entry, exit, laneRadius) {
     if (exit === 3) laneRadius = 7.35;
     const a = -Math.PI / 2 + (entry * Math.PI) / 2,
@@ -1617,13 +1708,28 @@ export async function startDrive() {
     c.arcLengthDivisions = 300;
     return c;
   }
+  const trafficStarts = [
+    { x: 1.7, z: 18, yaw: 0 },
+    { x: -1.7, z: 128, yaw: Math.PI },
+    { x: -22, z: 57.7, yaw: Math.PI / 2 },
+    { x: 24, z: 54.3, yaw: -Math.PI / 2 },
+    { x: 1.7, z: -4, yaw: 0 },
+    { x: -46.3, z: 36, yaw: 0 },
+  ];
   const traffic = trafficColors.map((c, i) => ({
     ...makeCar(c),
-    path: trafficRoute(i, (i % 3) + 1, 10.7),
-    d: i * 10,
-    s: 4.7 + i * 0.32,
-    entry: i,
-    exit: (i % 3) + 1,
+    ...trafficStarts[i],
+    s: 4.6 + (i % 3) * 0.35,
+    speed: 4.6,
+    ring: false,
+    ang: 0,
+    ringR: 8.1,
+    exit: 0,
+    cool: 0,
+    knockT: 0,
+    kx: 0,
+    kz: 0,
+    spin: 0,
   }));
 
   function indicators(car, side) {
@@ -1634,68 +1740,135 @@ export async function startDrive() {
     );
   }
   function place(v) {
-    const u = v.d / v.path.getLength(),
-      p = v.path.getPointAt(u),
-      t = v.path.getTangentAt(u);
-    v.g.position.set(p.x, 0.14, p.z);
-    v.g.rotation.y = Math.atan2(t.x, t.z);
+    v.g.position.set(v.x, 0.14, v.z);
+    v.g.rotation.y = v.yaw;
   }
   traffic.forEach(place);
+  const roadCols = [-48, 0, 48],
+    roadRows = [-26, 56, 96, 144];
+  function laneGoal(v) {
+    const fx = Math.sin(v.yaw),
+      fz = Math.cos(v.yaw);
+    if (Math.abs(fz) >= Math.abs(fx)) {
+      const col = roadCols.reduce((best, x) =>
+        Math.abs(x - v.x) < Math.abs(best - v.x) ? x : best,
+      );
+      return { x: col + (fz >= 0 ? 1.7 : -1.7), z: null };
+    }
+    const row = roadRows.reduce((best, z) =>
+      Math.abs(z - v.z) < Math.abs(best - v.z) ? z : best,
+    );
+    return { x: null, z: row + (fx >= 0 ? 1.7 : -1.7) };
+  }
+  function recoverTraffic(v) {
+    v.ring = false;
+    v.knockT = 0;
+    v.cool = 0.4;
+  }
+  function stayOnRoad(v) {
+    if (roadAt(v.x, v.z) || Math.hypot(v.x, v.z - 96) < 13.2) return;
+    const goal = laneGoal(v);
+    if (goal.x != null) v.x += (goal.x - v.x) * 0.18;
+    if (goal.z != null) v.z += (goal.z - v.z) * 0.18;
+    if (!roadAt(v.x, v.z)) {
+      v.x -= Math.sin(v.yaw) * 0.35;
+      v.z -= Math.cos(v.yaw) * 0.35;
+    }
+  }
+  function knockTraffic(v, nx, nz) {
+    const push = Math.max(14, Math.abs(vel) * 1.8);
+    v.knockT = 1.7;
+    v.kx = nx * push + Math.sin(yaw) * vel * 0.25;
+    v.kz = nz * push + Math.cos(yaw) * vel * 0.25;
+    v.spin = (nx * Math.cos(yaw) - nz * Math.sin(yaw)) * 1.6;
+    v.ring = false;
+  }
   const radius = (p) => Math.hypot(p.x, p.z - 96);
   function advanceTraffic(v, dt) {
-    const len = v.path.getLength(),
-      p = v.g.position,
-      r = radius(p);
-    const approachRing = v.d < 22 && r < 18;
-    const other = traffic.filter((o) => o !== v);
-    const yieldRing =
-      approachRing &&
-      (other.some(
-        (o) => radius(o.g.position) < 14.2 && o.g.position.distanceTo(p) < 15,
-      ) ||
-        (Math.hypot(px, pz - 96) < 14.5 &&
-          Math.hypot(px - p.x, pz - p.z) < 16) ||
-        (auto && v.entry !== 0 && pz > 69 && pz < 108));
-    const crowded = other.some((o) =>
-      [1, 2, 3, 4].some(
-        (k) =>
-          v.path
-            .getPointAt(Math.min(1, (v.d + k) / len))
-            .distanceTo(o.g.position) < 2.1,
-      ),
-    );
-    const ahead = v.path.getPointAt(Math.min(1, (v.d + 3) / len));
-    const stop =
-      crowded ||
-      yieldRing ||
-      (!inside && Math.hypot(ahead.x - px, ahead.z - pz) < 2.8 && r > 14);
-    v.speed = stop ? 0 : v.s;
-    v.brakeMat.emissiveIntensity = stop ? 2.7 : 0.2;
-    indicators(
-      v,
-      v.d < 10 || len - v.d < 18
-        ? 0
-        : len - v.d < 30 || v.exit === 1
-          ? 1
-          : v.exit === 3
-            ? -1
-            : 0,
-    );
-    v.d += v.speed * dt;
-    if (v.d >= len) {
-      const entry = auto && v.entry === 3 ? 1 : (v.entry + 1) % 4,
-        exit = 1 + (v.exit % 3),
-        path = trafficRoute(entry, exit, 10.7),
-        spawn = path.getPointAt(0);
-      if (
-        other.some((o) => o.g.position.distanceTo(spawn) < 5) ||
-        Math.hypot(px - spawn.x, pz - spawn.z) < 6
-      ) {
-        v.d = len;
-        return;
-      }
-      Object.assign(v, { entry, exit, path, d: 0 });
+    if (v.knockT > 0) {
+      v.knockT -= dt;
+      v.x += v.kx * dt;
+      v.z += v.kz * dt;
+      v.kx *= Math.exp(-2.4 * dt);
+      v.kz *= Math.exp(-2.4 * dt);
+      v.yaw += v.spin * dt;
+      v.speed = Math.hypot(v.kx, v.kz);
+      v.brakeMat.emissiveIntensity = 2.4;
+      if (v.knockT <= 0) recoverTraffic(v);
+      stayOnRoad(v);
+      place(v);
+      return;
     }
+    v.cool = Math.max(0, v.cool - dt);
+    const ahead = traffic.some(
+      (o) =>
+        o !== v &&
+        o.knockT <= 0 &&
+        Math.hypot(o.x - v.x, o.z - v.z) < 5.2 &&
+        (o.x - v.x) * Math.sin(v.yaw) + (o.z - v.z) * Math.cos(v.yaw) > 0,
+    );
+    v.speed = ahead ? v.s * 0.35 : v.s;
+    v.brakeMat.emissiveIntensity = ahead ? 1.6 : 0.2;
+    const r = Math.hypot(v.x, v.z - 96);
+    if (!v.ring && r < 13.4 && r > 6.2) {
+      v.ring = true;
+      v.ang = Math.atan2(v.z - 96, v.x);
+      v.ringR = Math.max(7.2, r);
+      v.exit = v.ang + Math.PI / 2 + Math.floor(Math.random() * 3) * (Math.PI / 2);
+    }
+    if (v.ring) {
+      v.ang += (v.speed / v.ringR) * dt;
+      const lane = v.ringR < 8.8 ? 7.45 : 10.6;
+      v.ringR += (lane - v.ringR) * Math.min(1, dt * 2.2);
+      v.x = Math.cos(v.ang) * v.ringR;
+      v.z = 96 + Math.sin(v.ang) * v.ringR;
+      v.yaw = Math.atan2(-Math.sin(v.ang), Math.cos(v.ang));
+      const passed = Math.atan2(Math.sin(v.ang - v.exit), Math.cos(v.ang - v.exit));
+      if (passed > -0.08 && passed < 0.2) {
+        v.ring = false;
+        v.yaw = Math.atan2(Math.cos(v.exit), Math.sin(v.exit));
+        v.cool = 1.1;
+      }
+      place(v);
+      return;
+    }
+    v.x += Math.sin(v.yaw) * v.speed * dt;
+    v.z += Math.cos(v.yaw) * v.speed * dt;
+    const goal = laneGoal(v);
+    if (goal.x != null) v.x += (goal.x - v.x) * Math.min(1, dt * 4.4);
+    if (goal.z != null) v.z += (goal.z - v.z) * Math.min(1, dt * 4.4);
+    if (v.cool <= 0) {
+      for (const cx of roadCols)
+        for (const rz of roadRows) {
+          if (cx === 0 && rz === 96) continue;
+          if (Math.hypot(v.x - cx, v.z - rz) < 2.4) {
+            const choices = [-Math.PI / 2, 0, Math.PI / 2].filter((turn) => {
+              const yaw = v.yaw + turn;
+              return roadAt(
+                v.x + Math.sin(yaw) * 4.2,
+                v.z + Math.cos(yaw) * 4.2,
+              );
+            });
+            const turn = choices.length
+              ? choices[Math.floor(Math.random() * choices.length)]
+              : Math.PI;
+            v.yaw += turn;
+            v.cool = 1.4;
+          }
+        }
+    }
+    const nextX = v.x + Math.sin(v.yaw) * 2.2,
+      nextZ = v.z + Math.cos(v.yaw) * 2.2;
+    if (
+      (!roadAt(nextX, nextZ) && Math.hypot(nextX, nextZ - 96) > 13.2) ||
+      Math.abs(v.x) > 50.5 ||
+      v.z < -28.5 ||
+      (v.z > 146 && Math.abs(v.x) > 4)
+    ) {
+      v.yaw += Math.PI;
+      v.cool = 1.1;
+    }
+    stayOnRoad(v);
     place(v);
   }
   const tour = trafficRoute(0, 2, 10.7).getSpacedPoints(240);
@@ -1950,11 +2123,7 @@ export async function startDrive() {
   enterBtn.hidden = true;
   host.querySelector(".toplinks").append(enterBtn);
   enterBtn.onclick = () => (inside ? leaveHouse() : enterHouse());
-  function msg(t) {
-    $("drive-feedback").textContent = t;
-    $("drive-feedback").hidden = false;
-    feedback = 3;
-  }
+  function msg() {}
   function award(id) {
     if (!awards.has(id)) {
       awards.add(id);
@@ -2025,6 +2194,7 @@ export async function startDrive() {
   }
   function renderStops() {
     const el = $("drive-stops");
+    if (!el) return;
     el.replaceChildren();
     (inside ? roomStops : stops).forEach((o, i) => {
       const b = document.createElement("button");
@@ -2079,10 +2249,13 @@ export async function startDrive() {
     roundEntry = merging = green = garageReady = false;
     enterBtn.hidden = true;
     traffic.forEach((v, i) => {
-      v.entry = i;
-      v.exit = (i % 3) + 1;
-      v.path = trafficRoute(i, v.exit, 10.7);
-      v.d = i * 10;
+      Object.assign(v, trafficStarts[i], {
+        ring: false,
+        cool: 0,
+        knockT: 0,
+        kx: 0,
+        kz: 0,
+      });
       place(v);
     });
     visited.clear();
@@ -2264,7 +2437,7 @@ export async function startDrive() {
         traffic.some(
           (v) =>
             (radius(v.g.position) < 14.3 && v.g.position.z < 105) ||
-            (v.entry === 0 && v.d < 22 && v.g.position.z > pz),
+            (v.z > pz && v.z < 96 && Math.abs(v.x) < 4),
         );
       if (conflict || (stop && gap >= -0.1 && gap < 25)) {
         const distance = conflict ? 81 - pz : gap;
@@ -2300,40 +2473,42 @@ export async function startDrive() {
       nx = px + Math.sin(heading) * vel * dt,
       nz = pz + Math.cos(heading) * vel * dt,
       r = Math.hypot(nx, nz - 96);
-    const blocked = [-0.72, 0, 0.72].some((offset) => {
-      const x = nx + Math.sin(heading) * offset,
-        z = nz + Math.cos(heading) * offset;
-      return (
-        Math.hypot(x, z - 96) < inner + 0.75 ||
-        Math.abs(x) > 76 ||
-        z < -50 ||
-        z > 169 ||
-        (z > 161.2 && Math.abs(x) > 2.1 && Math.abs(x) < 4.7) ||
-        obstacles.some(
-          (o) =>
-            Math.abs(x - o.x) < o.w + 0.74 && Math.abs(z - o.z) < o.d + 0.74,
-        ) ||
-        traffic.some(
-          (v) => Math.hypot(v.g.position.x - x, v.g.position.z - z) < 1.83,
-        )
-      );
-    });
-    const [nextGap] = approach(nx, nz);
-    if (!light && gap >= 0 && gap < 1 && nextGap < 0) {
-      vel = 0;
-      if (!auto) msg("Red light · stop at the line");
-    } else if (blocked) {
-      if (Math.abs(vel) > 0.8) hit("Contact · reverse or steer clear");
-      else if (Math.abs(vel) > 0.25) {
-        impact = Math.max(impact, 0.16);
-        burstSparks();
+    for (const v of traffic) {
+      const dx = v.x - px,
+        dz = v.z - pz,
+        dist = Math.hypot(dx, dz);
+      if (dist < 2.15) {
+        const nx = dist > 0.05 ? dx / dist : Math.sin(yaw),
+          nz = dist > 0.05 ? dz / dist : Math.cos(yaw);
+        knockTraffic(v, nx, nz);
+        v.x += nx * 0.35;
+        v.z += nz * 0.35;
+        place(v);
       }
-      vel = 0;
-    } else {
+    }
+    const solid = (x, z) =>
+      [-0.72, 0, 0.72].some((offset) => {
+        const sx = x + Math.sin(heading) * offset,
+          sz = z + Math.cos(heading) * offset;
+        return (
+          Math.hypot(sx, sz - 96) < inner + 0.16 ||
+          Math.abs(sx) > 76 ||
+          sz < -50 ||
+          sz > 169 ||
+          (sz > 161.2 && Math.abs(sx) > 2.1 && Math.abs(sx) < 4.7) ||
+          obstacles.some(
+            (o) =>
+              Math.abs(sx - o.x) < o.w + 0.74 && Math.abs(sz - o.z) < o.d + 0.74,
+          )
+        );
+      });
+    if (!solid(nx, nz)) {
       px = nx;
       pz = nz;
       yaw = heading;
-    }
+    } else if (!solid(nx, pz)) px = nx;
+    else if (!solid(px, nz)) pz = nz;
+    yaw = heading;
     if (auto && !waiting && Math.abs(vel) < 0.15 && !garageReady) {
       stalled += dt;
       if (stalled > 3) {
@@ -2448,7 +2623,7 @@ export async function startDrive() {
     cooldown = Math.max(0, cooldown - dt);
     impact = Math.max(0, impact - dt);
     feedback = Math.max(0, feedback - dt);
-    if (!feedback) $("drive-feedback").hidden = true;
+    if (!feedback && $("drive-feedback")) $("drive-feedback").hidden = true;
     if (opened >= 0 && Number.isFinite(cardTime)) {
       cardTime -= dt;
       if (cardTime <= 0) dismiss();
@@ -2555,11 +2730,13 @@ export async function startDrive() {
       return;
     }
     const jolt = reduce ? 0 : impact;
+    const wet = lakeAmount(px, pz);
     player.g.position.set(
       px + Math.sin(elapsed * 62) * jolt * 0.05,
-      0.14 - jolt * 0.03,
+      0.14 - wet * 1.42 - jolt * 0.03,
       pz + Math.cos(elapsed * 54) * jolt * 0.04,
     );
+    host.classList.toggle("in-water", wet > 0.2);
     player.g.scale.set(1.1 + jolt * 0.05, 1.1 - jolt * 0.07, 1.1 + jolt * 0.03);
     under.position.set(px, 0.139, pz);
     under.rotation.set(-Math.PI / 2, yaw, 0, "YXZ");
@@ -2601,6 +2778,9 @@ export async function startDrive() {
       flag.geometry.computeVertexNormals();
     }
     waterUniforms.time.value = reduce ? 0 : elapsed;
+    waterUniforms.wet.value = lakeAmount(px, pz);
+    waterUniforms.push.value = reduce ? 0 : elapsed * Math.max(0.4, Math.abs(vel));
+    waterUniforms.car.value.set(px + 23, 127 - pz);
     particles.position.set(px, 0, pz);
     player.brakeMat.emissiveIntensity = braking ? 2.7 : 0.25;
     player.reverseLamp.emissiveIntensity = vel < -0.05 ? 2 : 0;
@@ -2664,31 +2844,15 @@ export async function startDrive() {
     $("drive-speed").textContent = inside
       ? "ON FOOT"
       : (vel < -0.2 ? "R · " : "") + Math.round(Math.abs(vel) * 3.6) + " km/h";
-    $("drive-count").textContent = inside
-      ? roomSeen.size + " / 4 exhibits"
-      : visited.size + " / 6 stops";
-    $("drive-progress").style.width =
-      (inside ? roomSeen.size / 4 : visited.size / 6) * 100 + "%";
-    $("drive-score").textContent = inside
-      ? "Explore the house"
-      : awards.size + " / 3 challenges · " + contacts + " contacts";
-    const c = challenges.find(
-      (c) => Math.abs(pz - c.z) < 13 && Math.abs(px) < 18,
-    );
-    $("mission-title").textContent = inside
-      ? "HOME / EXPLORE"
-      : garageReady
-        ? "PARKED / ENTER HOUSE"
-        : c
-          ? c.label
-          : "FREE DRIVE / KEEP LEFT";
-    $("mission-copy").textContent = inside
-      ? "Walk to glowing exhibits. E exits the house."
-      : garageReady
-        ? "Press E or Enter house."
-        : c
-          ? "Choose your path and control speed."
-          : "Steer freely · reverse with S / ↓. Find the house at the end.";
+    const count = $("drive-count"),
+      progress = $("drive-progress");
+    if (count)
+      count.textContent = inside
+        ? roomSeen.size + " / 4 exhibits"
+        : visited.size + " / 6 stops";
+    if (progress)
+      progress.style.width =
+        (inside ? roomSeen.size / 4 : visited.size / 6) * 100 + "%";
   }
   // Ignore startup hitches. Reduce resolution only after sustained slow frames.
   let samples = 0,

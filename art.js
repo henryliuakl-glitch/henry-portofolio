@@ -88,6 +88,51 @@ export function terrain(T, mat) {
     m.customProgramCacheKey = () => key;
   }
 }
+export function grassClump(T) {
+  const pos = [],
+    colors = [],
+    index = [],
+    blades = 16;
+  for (let i = 0; i < blades; i++) {
+    const a = (i / blades) * Math.PI * 2 + (i % 3) * 0.17,
+      lean = 0.22 + (i % 4) * 0.05,
+      h = 0.42 + (i % 5) * 0.07,
+      w = 0.07 + (i % 3) * 0.012,
+      x = Math.cos(a),
+      z = Math.sin(a),
+      sx = -z * w,
+      sz = x * w,
+      root = 0.04 + (i % 3) * 0.02;
+    const b = pos.length / 3;
+    pos.push(
+      x * root + sx,
+      0,
+      z * root + sz,
+      x * root - sx,
+      0,
+      z * root - sz,
+      x * (root + lean * 0.55) + sx * 0.55,
+      h * 0.48,
+      z * (root + lean * 0.55) + sz * 0.55,
+      x * (root + lean * 0.55) - sx * 0.55,
+      h * 0.48,
+      z * (root + lean * 0.55) - sz * 0.55,
+      x * (root + lean),
+      h,
+      z * (root + lean),
+    );
+    const tone = 0.7 + (i % 4) * 0.07;
+    for (let k = 0; k < 5; k++)
+      colors.push(tone * 0.86, tone * 1.05, tone * 0.62);
+    index.push(b, b + 1, b + 2, b + 1, b + 3, b + 2, b + 2, b + 3, b + 4);
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+  g.setIndex(index);
+  g.computeVertexNormals();
+  return g;
+}
 export function foliage(T, mobile) {
   const rand = randomStream(837),
     pos = [],
@@ -185,9 +230,9 @@ export function flax(T) {
       z = Math.sin(a),
       h = 1.2 - r + rand() * 0.22;
     const b = [x * 0.05, 0, z * 0.05],
-      l = [x * r * 0.46 - z * 0.065, h * 0.68, z * r * 0.46 + x * 0.065],
-      m = [x * r * 0.4, h * 0.72, z * r * 0.4],
-      d = [x * r * 0.46 + z * 0.065, h * 0.68, z * r * 0.46 - x * 0.065],
+      l = [x * r * 0.46 - z * 0.13, h * 0.62, z * r * 0.46 + x * 0.13],
+      m = [x * r * 0.4, h * 0.66, z * r * 0.4],
+      d = [x * r * 0.46 + z * 0.13, h * 0.62, z * r * 0.46 - x * 0.13],
       tip = [x * r, h, z * r];
     p.push(
       ...b,
@@ -214,24 +259,43 @@ export function flax(T) {
   geo.computeVertexNormals();
   return geo;
 }
+export const pondVertex = `
+varying vec2 p;uniform vec2 car;uniform float wet;uniform float push;
+void main(){
+ p=position.xy;
+ vec3 q=position;
+ float d=length(p-car);
+ float bowl=exp(-d*d*0.28);
+ float rim=exp(-pow(d-1.55,2.)*1.35);
+ q.z+=wet*(-0.42*bowl+0.34*rim+0.09*sin(d*4.2-push)*exp(-d*0.42));
+ gl_Position=projectionMatrix*modelViewMatrix*vec4(q,1.);
+}`;
 export const pondShader = `
-varying vec2 p;uniform float time;
+varying vec2 p;uniform float time;uniform vec2 car;uniform float wet;uniform float push;
 void main(){
  vec2 uv=p/vec2(9.,13.);
  float a=atan(uv.y,uv.x);
- float r=length(uv)/(1.+.07*sin(3.*a)+.035*cos(7.*a));
+ float edge=1.+.07*sin(3.*a)+.035*cos(7.*a);
+ float r=length(uv)/edge;
+ if(r>1.02) discard;
  vec2 k=mat2(.804,.595,-.595,.804)*p;
  k.y+=.16*sin(k.x*1.2+k.y*.6)+.12*sin(2.1*k.x-.4*k.y+time*.3);float w=sin(k.y*8.+sin(k.x*2.+time*.6)-time*1.25)+.65*sin(k.x*3.7+k.y*13.+time*1.3)+.34*cos(k.y*22.-k.x*1.7-time);
- vec3 normal=normalize(vec3(.052*sin(3.*k.x+time),1.,w*.105));
+ float d=length(p-car);
+ float wake=wet*(smoothstep(3.4,0.15,d)*0.7+exp(-abs(d-1.45)*1.8)*1.05+0.35*sin(d*5.5-push)*exp(-d*0.5));
+ w+=wake*2.8;
+ vec3 normal=normalize(vec3(.052*sin(3.*k.x+time)+wake,1.,w*.105));
  vec3 reflected=reflect(normalize(vec3(-17.,-21.5,23.)),normal);
  vec3 sky=mix(vec3(.96,.53,.3),vec3(.19,.43,.78),smoothstep(.0,.88,reflected.y));
  vec3 water=mix(vec3(.015,.088,.16),vec3(.086,.43,.38),smoothstep(.18,1.,r));
  vec3 c=mix(water,sky,.16+.23*pow(1.-reflected.y,2.));
  float flash=(.12+.88*exp(-.18*pow(abs(k.x+2.+sin(k.y*.7)),2.)))*pow(max(0.,dot(reflected,normalize(vec3(-.57,.54,.61)))),170.);
  c+=vec3(1.,.68,.35)*flash*smoothstep(-.4,.75,w);
+ c+=vec3(.62,.86,.9)*wake;
+ c=mix(c,vec3(.04,.16,.22),wet*smoothstep(2.4,0.2,d)*0.35);
  float shore=r+.009*w;
  c+=vec3(.42,.57,.5)*(smoothstep(.96,1.,shore)+.5*smoothstep(.88,.97,r)*smoothstep(.32,.9,sin(104.*shore-time*1.8)));
- gl_FragColor=vec4(c,1.);
+ float alpha=mix(0.94,0.42,wet*smoothstep(3.1,0.25,d));
+ gl_FragColor=vec4(c,alpha);
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
 }`;

@@ -6,7 +6,7 @@ const rows = [-26, 56, 96, 144],
 for (const x of columns) {
   let from = -26;
   for (const z of rows) {
-    const edge = x === 0 && z === 96 ? 11.9 : 3.5;
+    const edge = x === 0 && z === 96 ? 9.4 : 3.5;
     if (z > from) segment(x - 3.5, x + 3.5, from, z - edge, "z");
     if (edge === 3.5) segment(x - edge, x + edge, z - edge, z + edge, null);
     from = z + edge;
@@ -14,7 +14,7 @@ for (const x of columns) {
 }
 segment(-3.5, 3.5, 147.5, 155, "z");
 for (const z of rows) {
-  const a = z === 96 ? 11.9 : 3.5;
+  const a = z === 96 ? 9.4 : 3.5;
   segment(-44.5, -a, z - 3.5, z + 3.5, "x");
   segment(a, 44.5, z - 3.5, z + 3.5, "x");
 }
@@ -25,7 +25,9 @@ export const spur = [
 export function roadAt(x, z) {
   const r = Math.hypot(x, z - 96);
   return (
-    (r >= 5.4 && r <= 12.8) ||
+    (r >= 5.4 && r <= 13.15) ||
+    (Math.abs(x) < 7.4 && Math.abs(z - 96) > 6.8 && Math.abs(z - 96) < 32) ||
+    (Math.abs(z - 96) < 7.4 && Math.abs(x) > 6.8 && Math.abs(x) < 32) ||
     (Math.abs(x) <= 3.4 && z >= 154 && z < 169) ||
     streets.some(([a, b, c, d]) => x >= a && x <= b && z >= c && z <= d) ||
     spur.some(([a, b, c, d]) => {
