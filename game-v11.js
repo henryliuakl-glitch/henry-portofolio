@@ -1,12 +1,36 @@
-import { lighting } from "./light.js?v=17";
-import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=17";
+import { lighting } from "./light.js?v=18";
+import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=18";
 import { streets, spur, roadAt, phase, approach } from "./roads.js";
-import { integrate } from "./physics.js?v=17";
-import { createAudio } from "./audio.js?v=17";
+import { integrate } from "./physics.js?v=18";
+import { createAudio } from "./audio.js?v=18";
 // V11 keeps the opening drive and portfolio stops, and raises model, light and contact feedback.
 export async function startDrive() {
   const T =
     await import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js");
+  function mergeGeometries(parts) {
+    const merged = new T.BufferGeometry();
+    const positions = [],
+      normals = [],
+      indices = [];
+    let offset = 0;
+    for (const geo of parts) {
+      const pos = geo.getAttribute("position");
+      const nor = geo.getAttribute("normal");
+      const idx = geo.getIndex();
+      for (let i = 0; i < pos.count; i++) {
+        positions.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+        normals.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+      }
+      if (idx)
+        for (let i = 0; i < idx.count; i++) indices.push(idx.getX(i) + offset);
+      else for (let i = 0; i < pos.count; i++) indices.push(offset + i);
+      offset += pos.count;
+    }
+    merged.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
+    merged.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
+    merged.setIndex(indices);
+    return merged;
+  }
   const host = document.querySelector("#drive"),
     canvas = document.querySelector("#drive-world");
   const $ = (id) => document.getElementById(id),
@@ -519,7 +543,23 @@ export async function startDrive() {
     g.updateMatrixWorld(true);
     const bounds = new T.Box3().setFromObject(g);
     const size = bounds.getSize(new T.Vector3());
+    const inv = g.matrixWorld.clone().invert();
+    const local = new T.Box3();
+    g.traverse((o) => {
+      if (!o.isMesh || !o.geometry) return;
+      o.geometry.computeBoundingBox();
+      const bb = o.geometry.boundingBox.clone();
+      bb.applyMatrix4(o.matrixWorld);
+      bb.applyMatrix4(inv);
+      local.union(bb);
+    });
+    const corners = [];
+    for (const x of [local.min.x, local.max.x])
+      for (const y of [local.min.y, local.max.y])
+        for (const z of [local.min.z, local.max.z])
+          corners.push(new T.Vector3(x, y, z));
     props.push({
+      corners,
       halfX: Math.max(0.12, size.x * 0.5),
       halfY: Math.max(0.12, size.y * 0.5),
       halfZ: Math.max(0.12, size.z * 0.5),
@@ -658,29 +698,54 @@ export async function startDrive() {
     q.textBaseline = "middle";
     q.fillText(ch, 36, 50);
     const img = q.getImageData(0, 0, 72, 96).data;
-    const step = 4;
-    const unit = height / 22;
-    const g = new T.Group();
+    const cols = 8,
+      rows = 12;
+    const cell = height / rows;
+    const depth = Math.max(0.46, height * 0.24);
+    const faceParts = [],
+      sideParts = [];
     let minX = 99,
       maxX = -99;
-    for (let y = 0; y < 96; y += step) {
-      for (let x = 0; x < 72; x += step) {
-        let on = false;
-        for (let yy = y; yy < y + step && !on; yy++)
-          for (let xx = x; xx < x + step; xx++) {
-            const i = (yy * 72 + xx) * 4;
-            if (img[i + 3] > 90 && img[i] > 160) on = true;
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        let hits = 0,
+          samples = 0;
+        const x0 = Math.floor((col * 72) / cols),
+          x1 = Math.floor(((col + 1) * 72) / cols),
+          y0 = Math.floor((row * 96) / rows),
+          y1 = Math.floor(((row + 1) * 96) / rows);
+        for (let y = y0; y < y1; y++)
+          for (let x = x0; x < x1; x++) {
+            const i = (y * 72 + x) * 4;
+            samples++;
+            if (img[i + 3] > 80 && img[i] > 150) hits++;
           }
-        if (!on) continue;
-        const bx = (x + step * 0.5 - 36) * unit * 0.28;
-        const by = (96 - (y + step * 0.5)) * unit * 0.28;
+        if (hits < samples * 0.28) continue;
+        const bx = (col + 0.5 - cols / 2) * cell * 0.78;
+        const by = (rows - row - 0.5) * cell;
         minX = Math.min(minX, bx);
         maxX = Math.max(maxX, bx);
-        box(unit * 1.05, unit * 1.05, unit * 0.42, letterSide, bx, by, -unit * 0.12, g, false);
-        box(unit * 0.92, unit * 0.92, unit * 0.7, letterFace, bx, by, unit * 0.08, g);
+        const side = new T.BoxGeometry(cell * 0.86, cell * 0.86, depth);
+        side.translate(bx, by, 0);
+        sideParts.push(side);
+        const face = new T.BoxGeometry(cell * 0.74, cell * 0.74, depth * 0.92);
+        face.translate(bx, by, depth * 0.08);
+        faceParts.push(face);
       }
     }
-    const width = Math.max(height * 0.28, maxX - minX + unit);
+    const g = new T.Group();
+    if (sideParts.length) {
+      const sideGeo = mergeGeometries(sideParts);
+      const faceGeo = mergeGeometries(faceParts);
+      sideParts.forEach((geo) => geo.dispose());
+      faceParts.forEach((geo) => geo.dispose());
+      const sideMesh = new T.Mesh(sideGeo, letterSide);
+      const faceMesh = new T.Mesh(faceGeo, letterFace);
+      sideMesh.castShadow = faceMesh.castShadow = true;
+      sideMesh.receiveShadow = faceMesh.receiveShadow = true;
+      g.add(sideMesh, faceMesh);
+    }
+    const width = Math.max(height * 0.34, maxX - minX + cell);
     return { g, width };
   }
   function placeWord(text, x, z, yaw, height, stop = -1, span = 0) {
@@ -2738,11 +2803,16 @@ export async function startDrive() {
       }
     }
   }
+  const restEuler = new T.Euler();
+  const restPoint = new T.Vector3();
   function restProp(p) {
-    p.g.position.set(p.x, p.y, p.z);
-    p.g.updateMatrixWorld(true);
-    const bounds = new T.Box3().setFromObject(p.g);
-    if (bounds.min.y < 0.04) p.y += 0.04 - bounds.min.y;
+    restEuler.set(p.g.rotation.x, p.g.rotation.y, p.g.rotation.z);
+    let minY = Infinity;
+    for (const corner of p.corners) {
+      restPoint.copy(corner).applyEuler(restEuler);
+      minY = Math.min(minY, restPoint.y);
+    }
+    if (p.y + minY < 0.04) p.y += 0.04 - (p.y + minY);
   }
   function stepProps(dt) {
     for (const p of props) {
@@ -2753,11 +2823,7 @@ export async function startDrive() {
         Math.abs(p.vy) >= 0.04 ||
         Math.abs(p.spinX) >= 0.04 ||
         Math.abs(p.spinZ) >= 0.04;
-      if (!moving) {
-        restProp(p);
-        p.g.position.set(p.x, p.y, p.z);
-        continue;
-      }
+      if (!moving) continue;
       p.x += p.vx * dt;
       p.z += p.vz * dt;
       p.y += p.vy * dt;
