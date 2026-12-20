@@ -13,16 +13,16 @@ async function init(){
  try{
  const T=await import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js');
  const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power'});
- renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.8));renderer.setClearColor(0,0);renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.2;
+ renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.8));renderer.setClearColor(0,0);renderer.outputColorSpace=T.SRGBColorSpace;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.32;
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,.1,40);
- camera.position.set(3.7,2.8,8.5);camera.lookAt(0,1.58,0);
+ camera.position.set(1.25,2.65,7.8);camera.lookAt(0,1.55,0);
  scene.add(new T.HemisphereLight('#f8ecda','#647787',2.3));
- const key=new T.DirectionalLight('#fff1db',3.2);key.position.set(-3,6,5);scene.add(key);
+ const key=new T.DirectionalLight('#fff1db',3.5);key.position.set(-3,6,5);scene.add(key);
  const rim=new T.DirectionalLight('#8affdc',2.1);rim.position.set(3,4,-4);scene.add(rim);
- const fill=new T.DirectionalLight('#a9c7ff',.9);fill.position.set(4,1,5);scene.add(fill);
+ const fill=new T.DirectionalLight('#fff4e5',1.5);fill.position.set(4,1,5);scene.add(fill);
  const root=new T.Group();scene.add(root);
  const M=(color,roughness=.67)=>new T.MeshStandardMaterial({color,roughness});
- const skin=M('#e9b08b',.67),skinShade=M('#d38d71'),hair=M('#191d22',.48),hairLight=M('#2b2c32',.55),shirt=M('#e9e7df',.87),rib=M('#c7c9c4',.9),pants=M('#222b34',.85),shoe=M('#e8ece8',.62),sole=M('#b5c0c2',.87),mouth=M('#773a36'),teeth=M('#fff8e9'),eye=M('#30252a'),brow=M('#28242a'),blush=M('#db9380',.9);
+ const skin=M('#efb58e',.67),skinShade=M('#d38d71'),hair=M('#191d22',.48),hairLight=M('#2b2c32',.55),shirt=M('#f5f0e8',.87),rib=M('#c7c9c4',.9),pants=M('#222b34',.85),shoe=M('#e8ece8',.62),sole=M('#b5c0c2',.87),mouth=M('#773a36'),teeth=M('#fff8e9'),eye=M('#30252a'),brow=M('#28242a'),blush=M('#db9380',.9);
  const sphere=new T.SphereGeometry(1,32,24);
  function ell(parent,mat,x,y,z,sx,sy,sz,rx=0,ry=0,rz=0){const m=new T.Mesh(sphere,mat);m.position.set(x,y,z);m.scale.set(sx,sy,sz);m.rotation.set(rx,ry,rz);parent.add(m);return m}
  function capsule(parent,mat,a,b,r1,r2=r1){const A=new T.Vector3(...a),B=new T.Vector3(...b),d=B.clone().sub(A),m=new T.Mesh(new T.CapsuleGeometry((r1+r2)/2,Math.max(.02,d.length()-(r1+r2)),10,24),mat);m.position.copy(A).add(B).multiplyScalar(.5);m.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),d.normalize());parent.add(m);return m}
@@ -53,28 +53,26 @@ async function init(){
  ell(root,rib,.86,.70,.04,.12,.105,.12);
  ell(root,skin,.94,.64,.075,.16,.08,.13);
  for(let i=0;i<4;i++)ell(root,skin,.95+i*.04,.59,.16,.035,.045,.09);
- // Portrait: rounded jaw, warm cheeks, swept dark hair and a smile.
- const head=new T.Group();head.position.set(0,2.22,.01);root.add(head);
- ell(head,skin,0,0,0,.50,.60,.44);
- ell(head,skin,0,-.28,.09,.41,.31,.35);
- for(const x of [-.49,.49]){ell(head,skin,x,-.06,0,.105,.17,.095);ell(head,skinShade,x*1.025,-.065,.053,.047,.095,.025)}
- ell(head,skin,0,-.10,.425,.10,.105,.11);
- ell(head,skinShade,0,-.159,.455,.071,.03,.035);
- for(const x of [-.28,.28])ell(head,blush,x,-.19,.365,.10,.058,.025);
- for(const x of [-.21,.21]){
-  tube(head,eye,[[x-.095,-.005,.397],[x-.045,.031,.421],[x+.018,.036,.43],[x+.09,.005,.40]],.023);
-  tube(head,brow,[[x-.11,.145,.382],[x-.052,.177,.414],[x+.045,.175,.416],[x+.104,.144,.383]],.038);
+ // Single continuous face surface, with facial features placed in front of the skin.
+ const head=new T.Group();head.position.set(0,2.23,.01);root.add(head);
+ ell(head,skin,0,0,0,.49,.555,.445);
+ for(const x of [-.475,.475]){ell(head,skin,x,-.045,0,.098,.14,.087);ell(head,skinShade,x*1.025,-.045,.06,.036,.07,.018)}
+ ell(head,skin,0,-.087,.442,.079,.085,.078);
+ for(const x of [-.285,.285])ell(head,blush,x,-.17,.368,.081,.047,.013);
+ for(const x of [-.195,.195]){
+  ell(head,eye,x,.025,.422,.043,.055,.025);
+  ell(head,teeth,x-.012,.043,.445,.012,.012,.006);
+  tube(head,brow,[[x-.075,.143,.392],[x-.029,.163,.423],[x+.035,.16,.421],[x+.077,.139,.389]],.019);
  }
- ell(head,mouth,0,-.277,.374,.178,.085,.044,0,0,.035);
- ell(head,teeth,0,-.255,.412,.147,.034,.018);
- ell(head,skinShade,0,-.343,.381,.091,.022,.02);
- // Swept-back hair with a continuous cap and overlapping curved locks.
- const cap=new T.Mesh(new T.SphereGeometry(1,40,24,0,Math.PI*2,0,Math.PI*.61),hair);cap.scale.set(.526,.57,.48);cap.position.y=.115;head.add(cap);
- ell(head,hair,-.44,.14,-.04,.10,.28,.30,0,0,-.13);ell(head,hair,.44,.14,-.04,.10,.27,.30,0,0,.13);
- for(let i=0;i<7;i++){const x=-.37+i*.115;
- tube(head,i%3===0?hairLight:hair,[[x,.36,.32],[x-.10,.53,.24],[x-.055,.65,.04],[x+.065,.57,-.18]],.090);
- }
- for(let i=0;i<3;i++)tube(head,hairLight,[[.28+i*.05,.33,.32],[.32+i*.05,.48,.15],[.22+i*.07,.59,-.08]],.057);
+ // Smile follows the face curvature, rather than disappearing into an overlapping jaw.
+ tube(head,mouth,[[-.137,-.223,.388],[-.07,-.264,.410],[0,-.278,.418],[.07,-.264,.410],[.137,-.223,.388]],.024);
+ tube(head,teeth,[[-.085,-.245,.422],[0,-.258,.438],[.085,-.245,.422]],.015);
+ // Custom scalp with a raised front hairline, lower sides and back.
+ const vv=[],ii=[],N=64,R=16;
+ for(let j=0;j<=R;j++)for(let i=0;i<=N;i++){const phi=i/N*Math.PI*2,front=Math.max(0,Math.cos(phi)),limit=1.95-.93*Math.pow(front,1.2),theta=j/R*limit;vv.push(.515*Math.sin(theta)*Math.sin(phi),.05+.565*Math.cos(theta),.465*Math.sin(theta)*Math.cos(phi));if(j<R&&i<N){const k=j*(N+1)+i;ii.push(k,k+1,k+N+1,k+1,k+N+2,k+N+1)}}
+ const scalp=new T.BufferGeometry();scalp.setAttribute('position',new T.Float32BufferAttribute(vv,3));scalp.setIndex(ii);scalp.computeVertexNormals();hair.side=T.DoubleSide;head.add(new T.Mesh(scalp,hair));
+ for(let i=0;i<8;i++){const x=-.34+i*.092;const y=.47+.075*(1-Math.abs(x)/.4);tube(head,i%3===0?hairLight:hair,[[x,.375,.355],[x-.035,y,.30],[x+.035,.635,.065],[x+.10,.56,-.17]],.052)}
+ for(const x of [-.465,.465])ell(head,hair,x,.11,-.045,.048,.145,.22,0,0,x>0?.07:-.07);
  // Small sweater seam and cuff accents.
  tube(root,rib,[[-.22,1.64,.15],[0,1.58,.26],[.22,1.64,.15]],.026);
  for(let j=0;j<3;j++)tube(root,rib,[[-.42,.94+j*.025,.22],[0,.88+j*.025,.34],[.42,.94+j*.025,.22]],.007);
