@@ -30,7 +30,7 @@ with ThreadingHTTPServer(('127.0.0.1',0), SimpleHTTPRequestHandler) as server, s
     page.on("console", lambda msg: errors.append(msg.text) if msg.type=="error" and ("WebGL" in msg.text or "Shader" in msg.text) else None)
     if os.getenv('THREE_JS'):
         page.route('**/three.module.js',lambda r:r.fulfill(path=os.environ['THREE_JS'],content_type='application/javascript'))
-    page.route('**/game-v10.js*',instrument)
+    page.route('**/game-v11.js*',instrument)
     page.goto(f'http://127.0.0.1:{server.server_port}/')
     page.wait_for_selector('#drive[data-engine=webgl]')
     def run(seconds=0,**params):

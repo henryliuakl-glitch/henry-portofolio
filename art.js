@@ -96,7 +96,7 @@ export function foliage(T, mobile) {
     pos.push(...a, ...b, ...c);
     for (let i = 0; i < 3; i++) colors.push(t, t * 0.97, t * 0.86);
   }
-  for (let j = 0; j < (mobile ? 46 : 82); j++) {
+  for (let j = 0; j < (mobile ? 64 : 118); j++) {
     const a = j * 2.39996,
       y = rand() * 1.65 - 0.76,
       r = Math.sqrt(1 - y * y) * (0.35 + rand() * 0.57),

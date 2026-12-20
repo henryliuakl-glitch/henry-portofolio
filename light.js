@@ -1,4 +1,4 @@
-// Linear HDR scene -> quarter-size bright pass -> separable bloom -> AO + colour.
+// Linear HDR scene -> quarter-size bright pass -> separable bloom -> AO, contact shadow, colour.
 export function lighting(T, renderer, camera, mobile) {
   const direct = (scene) => renderer.render(scene, camera);
   if (!renderer.extensions.has("EXT_color_buffer_float"))
@@ -19,7 +19,9 @@ export function lighting(T, renderer, camera, mobile) {
   const ortho = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const size = new T.Vector2(),
     step = new T.Vector2(),
-    scale = new T.Vector3();
+    span = new T.Vector2(),
+    depthRange = new T.Vector2(),
+    sunDir = new T.Vector2(-0.72, 0.48);
   function shader(fragmentShader, values, toneMapped = false) {
     return new T.ShaderMaterial({
       depthWrite: false,
@@ -41,7 +43,7 @@ export function lighting(T, renderer, camera, mobile) {
  for(int j=0;j<4;j++){
  vec2 o=vec2(j%2,j/2)*2.-1.;
  vec3 s=texture2D(src,v+o*pixel).rgb;
- c+=min(s,vec3(5.))*smoothstep(.74,1.65,max(s.r,max(s.g,s.b)));
+ c+=min(s,vec3(6.))*smoothstep(.62,1.45,max(s.r,max(s.g,s.b)));
  }
  gl_FragColor=vec4(.25*c,1.);
  }`,
@@ -60,26 +62,38 @@ export function lighting(T, renderer, camera, mobile) {
   );
   const finish = shader(
     `
- uniform sampler2D src,depthMap,glow;uniform vec3 span;
- vec3 point(vec2 p){return vec3(p,-texture2D(depthMap,p).r)*span;}
+ uniform sampler2D src,depthMap,glow;uniform vec2 span,depthRange,sunDir;
+ float viewZ(vec2 p){return mix(depthRange.x,depthRange.y,texture2D(depthMap,p).r);}
+ vec3 point(vec2 p){return vec3((p-.5)*span,-viewZ(p));}
  void main(){
  vec3 p=point(v);
  vec3 n=normalize(cross(dFdx(p),dFdy(p)));
  float ao=0.;
  vec2 dir=vec2(.8,.6);
- const int count=${mobile ? 6 : 12};
+ const int count=${mobile ? 8 : 16};
  for(int i=0;i<count;i++){
- float radius=.085+.78*pow((float(i)+.5)/float(count),1.5);
- vec3 d=point(v+dir*radius/span.xy)-p;
+ float radius=.06+.92*pow((float(i)+.5)/float(count),1.45);
+ vec3 d=point(v+dir*radius/span)-p;
  float l=max(.001,length(d));
- ao+=max(0.,dot(n,d)/l-.1)*(1.-smoothstep(.18,1.25,l));
+ ao+=max(0.,dot(n,d)/l-.08)*(1.-smoothstep(.12,1.35,l));
  dir=mat2(-.737,.676,-.676,-.737)*dir;
  }
- vec3 c=texture2D(src,v).rgb*(1.-min(.46,ao*1.85/float(count)));
+ float contact=0.;
+ float z0=viewZ(v);
+ for(int i=1;i<=${mobile ? 4 : 7};i++){
+ vec2 sp=v+sunDir*(.0032*float(i));
+ float z1=viewZ(sp);
+ float closer=z0-z1;
+ contact+=smoothstep(.015,.09,closer)*(1.-smoothstep(.18,1.1,closer))*(1.-float(i)/8.);
+ }
+ vec3 c=texture2D(src,v).rgb;
+ c*=1.-min(.52,ao*2.05/float(count));
+ c*=1.-min(.28,contact*.11);
  float luma=dot(c,vec3(.21,.72,.07));
- c+=vec3(.012,.009,.032)*(1.-smoothstep(.03,.42,luma));
- c+=texture2D(glow,v).rgb*.30;
- c*=1.-.14*smoothstep(.18,.74,length(v-.5));
+ c+=vec3(.01,.012,.028)*(1.-smoothstep(.02,.38,luma));
+ c+=texture2D(glow,v).rgb*.38;
+ c=mix(c,c*vec3(1.06,1.01,.93),smoothstep(.15,.85,luma));
+ c*=1.-.16*smoothstep(.16,.78,length(v-.5));
  gl_FragColor=vec4(c,1.);
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
@@ -88,7 +102,9 @@ export function lighting(T, renderer, camera, mobile) {
       src: main.texture,
       depthMap: main.depthTexture,
       glow: a.texture,
-      span: scale,
+      span,
+      depthRange,
+      sunDir,
     },
     true,
   );
@@ -111,7 +127,7 @@ export function lighting(T, renderer, camera, mobile) {
       renderer.getDrawingBufferSize(size);
       const ratio = Math.min(
         1,
-        Math.sqrt((mobile ? 850000 : 2100000) / (size.x * size.y)),
+        Math.sqrt((mobile ? 900000 : 2300000) / (size.x * size.y)),
       );
       const w = Math.max(1, Math.round(size.x * ratio)),
         h = Math.max(1, Math.round(size.y * ratio));
@@ -123,11 +139,8 @@ export function lighting(T, renderer, camera, mobile) {
     },
     render(scene) {
       if (cheap) return direct(scene);
-      scale.set(
-        camera.right - camera.left,
-        camera.top - camera.bottom,
-        camera.far - camera.near,
-      );
+      span.set(camera.right - camera.left, camera.top - camera.bottom);
+      depthRange.set(camera.near, camera.far);
       renderer.setRenderTarget(main);
       const gl = renderer.getContext();
       if (
@@ -143,10 +156,10 @@ export function lighting(T, renderer, camera, mobile) {
       pass(extract, a);
       for (let i = 0; i < (mobile ? 1 : 2); i++) {
         soften.uniforms.src.value = a.texture;
-        step.set((1 + i) / a.width, 0);
+        step.set((1.15 + i) / a.width, 0);
         pass(soften, b);
         soften.uniforms.src.value = b.texture;
-        step.set(0, (1 + i) / a.height);
+        step.set(0, (1.15 + i) / a.height);
         pass(soften, a);
       }
       pass(finish, null);
