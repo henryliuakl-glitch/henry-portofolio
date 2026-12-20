@@ -1,7 +1,8 @@
-import { lighting } from "./light.js?v=15";
-import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=15";
+import { lighting } from "./light.js?v=16";
+import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=16";
 import { streets, spur, roadAt, phase, approach } from "./roads.js";
-import { integrate } from "./physics.js";
+import { integrate } from "./physics.js?v=16";
+import { createAudio } from "./audio.js?v=16";
 // V11 keeps the opening drive and portfolio stops, and raises model, light and contact feedback.
 export async function startDrive() {
   const T =
@@ -23,6 +24,7 @@ export async function startDrive() {
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.2;
+  const audio = createAudio();
   const scene = new T.Scene();
   scene.background = new T.Color("#f0a56e");
   scene.fog = new T.Fog("#f2b888", 78, 205);
@@ -624,27 +626,82 @@ export async function startDrive() {
   });
   const beacons = [],
     signAnchors = [];
-  stops.forEach((s, i) => {
-    const sg = sign(s.d, -5.9, s.title, "PORTFOLIO  /  0" + (i + 1));
-    signAnchors.push(sg);
-    const p = pos(s.d, -4.2);
-    const b = mesh(
-      new T.TorusGeometry(0.55, 0.055, 6, 24),
-      beaconMat,
-      p.x,
-      1.15,
-      p.z,
-    );
-    b.rotation.x = Math.PI / 2;
-    beacons.push(b);
-    flat(1.9, 2.0, mat.path, p.x, p.z, 0.04);
-  });
+  stops.forEach(() => {});
   function groupAt(x, z) {
     const g = new T.Group();
     g.position.set(x, 0, z);
     scene.add(g);
     return g;
   }
+  const glyph = {
+    A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+    C: ["01111", "10000", "10000", "10000", "10000", "10000", "01111"],
+    D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+    E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+    G: ["01111", "10000", "10000", "10111", "10001", "10001", "01110"],
+    H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+    I: ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
+    L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+    N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+    O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+    P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+    R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+    S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+    T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+    U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+    V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+    X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+    Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+    Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
+    " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
+  };
+  const brickMat = M("#f4efe4", { roughness: 0.62 });
+  const brickEdge = M("#d7c4a4", { roughness: 0.7 });
+  function placeWord(text, x, z, yaw, cell, stop = -1) {
+    const chars = [...text.toUpperCase()];
+    const pitch = cell * 5.6;
+    const span = (chars.length - 1) * pitch;
+    const anchor = groupAt(x, z);
+    if (stop >= 0) signAnchors.push(anchor);
+    chars.forEach((ch, i) => {
+      const along = -span / 2 + i * pitch;
+      const g = groupAt(
+        x + Math.cos(yaw) * along,
+        z - Math.sin(yaw) * along,
+      );
+      g.rotation.y = yaw;
+      const rows = glyph[ch] || glyph[" "];
+      rows.forEach((row, ry) => {
+        [...row].forEach((bit, rx) => {
+          if (bit !== "1") return;
+          const bx = (rx - 2) * cell;
+          const by = cell * 0.55 + (6 - ry) * cell;
+          box(cell * 0.9, cell * 0.9, cell * 0.72, brickMat, bx, by, 0, g);
+          box(cell * 0.96, cell * 0.16, cell * 0.78, brickEdge, bx, by - cell * 0.38, 0, g, false);
+        });
+      });
+      if (ch !== " ") {
+        knockable(g, Math.max(0.85, cell * 2.3));
+        props[props.length - 1].stop = stop;
+      }
+    });
+    return anchor;
+  }
+  placeWord("HENRY LIU", 0, -20.4, 0, 0.34);
+  const stopWords = [
+    "RESEARCH",
+    "EXPERIENCE",
+    "CUS ACADEMY",
+    "SINE DRIVE",
+    "SAFEINNZ",
+    "CONTACT",
+  ];
+  stops.forEach((s, i) => {
+    const p = at(s.d);
+    const t = tangent(s.d);
+    const yaw = Math.atan2(t.x, t.z) + Math.PI;
+    placeWord(stopWords[i], p.x, p.z, yaw, i === 1 || i === 2 ? 0.17 : 0.19, i);
+  });
   const houseColors = ["#f0c09a", "#f6ddb8", "#6eb8b4", "#e8a878"],
     houseM = houseColors.map((c) => M(c));
   const roofM = ["#c45b4a", "#e08958", "#3e8f96"].map((c) => M(c));
@@ -706,7 +763,11 @@ export async function startDrive() {
     buildingBounds.push({ x, z, w: w / 2 + 0.45, d: d / 2 + 0.45 });
     box(w + 0.28, 0.16, d + 0.28, mat.curb, 0, 0.08, 0, g, false);
     box(w, h, d, houseM[n % 4], 0, h / 2, 0, g);
+    for (const sx of [-1, 1])
+      for (const sz of [-1, 1])
+        box(0.28, h, 0.28, houseM[n % 4], sx * (w * 0.5 - 0.02), h / 2, sz * (d * 0.5 - 0.02), g);
     box(w + 0.08, 0.08, d + 0.08, mat.cream, 0, h - 0.02, 0, g, false);
+    box(w + 0.42, 0.12, d + 0.42, mat.cream, 0, h + 0.02, 0, g, false);
     gable(g, w, d, h, 1.45, roofM[n % 3]);
     box(0.16, 0.08, 0.16, lampLight, 0.5, 1.92, -d / 2 - 0.16, g, false);
     box(0.9, 1.8, 0.08, mat.dark, 0.5, 0.9, -d / 2 - 0.05, g);
@@ -1102,14 +1163,28 @@ export async function startDrive() {
   const windBatches = scene.children.filter(
     (o) => o.userData.wind && o.userData.windKind !== "trunk",
   );
-  for (let i = 0; i < 12; i++) {
-    const x = (i % 2 ? 1 : -1) * (82 + rnd() * 12),
-      z = i * 15 - 10;
-    mesh(new T.IcosahedronGeometry(1, 0), M("#d48962"), x, -1, z).scale.set(
-      16 + rnd() * 8,
-      7 + rnd() * 7,
-      14 + rnd() * 10,
+  const ranges = [];
+  const ridgeM = [M("#c98462"), M("#b56d52"), M("#d7a07a")];
+  function ridge(x, z, s, tone) {
+    const rock = mesh(
+      new T.IcosahedronGeometry(1, 1),
+      ridgeM[tone % 3],
+      x,
+      s * 0.28,
+      z,
     );
+    rock.scale.set(s * 1.15, s * 0.92, s * 1.05);
+    rock.rotation.y = tone * 0.7;
+    ranges.push({ x, z, r: s * 1.15 + 5.5 });
+  }
+  let ridgeTone = 0;
+  for (let z = -52; z <= 176; z += 8.5) {
+    ridge(-78, z, 6.4 + (ridgeTone % 3) * 0.45, ridgeTone++);
+    ridge(78, z, 6.6 + (ridgeTone % 3) * 0.45, ridgeTone++);
+  }
+  for (let x = -70; x <= 70; x += 8.5) {
+    ridge(x, -52, 6.3 + (ridgeTone % 3) * 0.4, ridgeTone++);
+    if (Math.abs(x) > 10) ridge(x, 176, 6.2 + (ridgeTone % 3) * 0.4, ridgeTone++);
   }
   // Original stylised landmark districts, built to read as silhouettes from the fixed camera.
   const glowTex = (() => {
@@ -1540,6 +1615,25 @@ export async function startDrive() {
       emissiveIntensity: 0,
     });
     box(0.32, 0.07, 0.05, reverseLamp, 0, 0.57, -1.32, g);
+    const pillar = M("#1b2428", { roughness: 0.45 });
+    for (const side of [-1, 1]) {
+      box(0.07, 0.42, 0.08, pillar, side * 0.5, 0.96, -0.72, g).rotation.x = 0.42;
+      box(0.06, 0.4, 0.07, pillar, side * 0.52, 0.98, 0.02, g);
+      box(0.06, 0.36, 0.08, pillar, side * 0.5, 0.94, 0.62, g).rotation.x = -0.28;
+      const lamp = mesh(
+        new T.SphereGeometry(0.11, 10, 8),
+        headMat,
+        side * 0.42,
+        0.54,
+        1.2,
+        g,
+      );
+      lamp.scale.set(1.15, 0.72, 0.7);
+      box(0.28, 0.16, 0.08, brakeMat, side * 0.46, 0.62, -1.24, g);
+      box(0.16, 0.08, 0.18, body, side * 0.78, 0.78, 0.42, g);
+    }
+    box(0.72, 0.08, 0.16, pillar, 0, 0.46, 1.26, g);
+    box(0.9, 0.05, 0.42, body, 0, 1.2, -0.78, g);
     scene.add(g);
     return { g, wheels, brakeMat, blink, reverseLamp };
   }
@@ -1865,7 +1959,7 @@ export async function startDrive() {
     v.speed = ahead ? v.s * 0.35 : v.s;
     v.brakeMat.emissiveIntensity = ahead ? 1.6 : 0.2;
     const r = Math.hypot(v.x, v.z - 96);
-    if (!v.ring && r < 13.4 && r > 6.2) {
+    if (!v.ring && v.cool <= 0 && r < 13.4 && r > 6.2) {
       v.ring = true;
       v.ang = Math.atan2(v.z - 96, v.x);
       v.ringR = Math.max(7.2, r);
@@ -1879,10 +1973,12 @@ export async function startDrive() {
       v.z = 96 + Math.sin(v.ang) * v.ringR;
       v.yaw = Math.atan2(-Math.sin(v.ang), Math.cos(v.ang));
       const passed = Math.atan2(Math.sin(v.ang - v.exit), Math.cos(v.ang - v.exit));
-      if (passed > -0.08 && passed < 0.2) {
+      if (passed > -0.08 && passed < 0.28) {
         v.ring = false;
         v.yaw = Math.atan2(Math.cos(v.exit), Math.sin(v.exit));
-        v.cool = 1.1;
+        v.x += Math.sin(v.yaw) * 4.4;
+        v.z += Math.cos(v.yaw) * 4.4;
+        v.cool = 2.6;
       }
       place(v);
       return;
@@ -1970,6 +2066,12 @@ export async function startDrive() {
   rb(0.18, 3.1, 12, roomWall, -7, 1.55, 0);
   rb(14, 0.18, 0.19, roomTrim, 0, 3.12, 6);
   rb(0.18, 0.18, 12, roomTrim, -7, 3.12, 0);
+  rb(0.18, 3.1, 12, roomWall, 7, 1.55, 0);
+  rb(14, 3.1, 0.18, roomWall, 0, 1.55, -6);
+  rb(1.8, 1.15, 0.08, mat.glass, -3.4, 1.75, 5.9);
+  rb(1.8, 1.15, 0.08, mat.glass, 3.4, 1.75, 5.9);
+  rb(1.5, 1.05, 0.08, mat.glass, -6.9, 1.7, 2.2);
+  rb(1.5, 1.05, 0.08, mat.glass, 6.9, 1.7, -2.1);
   rb(6.3, 0.04, 4.1, rug, -3.3, 0.06, 2.6);
   rb(6.3, 0.04, 4.1, M("#9e776b"), 3.25, 0.06, 2.6);
   rb(6.3, 0.04, 4.1, M("#a4a875"), -3.3, 0.06, -3.0);
@@ -2013,6 +2115,29 @@ export async function startDrive() {
     },
   ];
   const roomSolids = [];
+  function wallSeg(w, d, x, z) {
+    rb(w, 2.45, d, roomWall, x, 1.22, z);
+    roomSolids.push({ x, z, w: w / 2 + 0.18, d: d / 2 + 0.18 });
+  }
+  wallSeg(0.16, 3.3, 0, 4.15);
+  wallSeg(3.5, 0.16, -5.05, 0.15);
+  wallSeg(3.5, 0.16, 5.05, 0.15);
+  function board(title, sub, x, y, z, rot) {
+    const panel = mesh(
+      new T.PlaneGeometry(2.5, 1.15),
+      label(title, sub, "#1f4338", "#fff6e4"),
+      x,
+      y,
+      z,
+      room,
+      false,
+    );
+    panel.rotation.y = rot;
+  }
+  board("HENRY LIU", "Auckland · Applied AI", 0, 1.85, 5.86, Math.PI);
+  board("Research", "MSc Physics · 2023", -6.86, 1.8, -1.4, Math.PI / 2);
+  board("Experience", "Operations · Auckland", 6.86, 1.8, 1.6, -Math.PI / 2);
+  board("Contact", "Open to full-time roles", 0, 1.75, -5.86, 0);
   function furniture(x, z, w, d, h, c) {
     rb(w, h, d, c, x, h / 2, z);
     roomSolids.push({ x, z, w: w / 2 + 0.23, d: d / 2 + 0.23 });
@@ -2418,6 +2543,7 @@ export async function startDrive() {
     }
     const k = km[e.key] || km[e.key.toLowerCase()];
     if (k) {
+      audio.start();
       e.preventDefault();
       keys.add(k);
       if (paused) dismiss();
@@ -2433,7 +2559,9 @@ export async function startDrive() {
     vel = 0;
     autoSet(false);
   });
+  host.addEventListener("pointerdown", () => audio.start());
   const down = (k) => keys.has(k) || held.has(k);
+  let shiftHold = 0;
   function hit(t) {
     if (cooldown) return;
     contacts++;
@@ -2487,6 +2615,11 @@ export async function startDrive() {
       p.cool = 0.55;
       impact = Math.min(0.55, 0.22 + Math.abs(vel) * 0.02);
       burstSparks();
+      audio.knock();
+      if (p.stop >= 0 && !visited.has(p.stop)) {
+        show(p.stop);
+        audio.chime();
+      }
     }
   }
   function stepProps(dt) {
@@ -2567,6 +2700,17 @@ export async function startDrive() {
       brake = vel > cap + 0.04 || cap === 0;
       signal = pz > 96 && pz < 110 ? 1 : 0;
     }
+    if ((reverse && vel > 0.35) || (gas && vel < -0.35)) {
+      shiftHold += dt;
+      if (shiftHold < 0.2) {
+        gas = false;
+        reverse = false;
+        brake = true;
+      } else {
+        vel = vel > 0 ? -1.5 : 1.5;
+        shiftHold = 0;
+      }
+    } else shiftHold = 0;
     const motion = integrate(
       vel,
       steer,
@@ -2613,6 +2757,7 @@ export async function startDrive() {
           Math.abs(sx) > 76 ||
           sz < -50 ||
           sz > 169 ||
+          ranges.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 0.55) ||
           (sz > 161.2 && Math.abs(sx) > 2.1 && Math.abs(sx) < 4.7) ||
           obstacles.some(
             (o) =>
@@ -2673,12 +2818,12 @@ export async function startDrive() {
         msg("DISCOVERED / " + stops[i].title);
       }
     }
-    garageReady =
-      pz > 162.2 && pz < 168 && Math.abs(px) < 2.8 && Math.abs(vel) < 0.6;
-    enterBtn.hidden = !garageReady;
+    garageReady = pz > 162.2 && pz < 168 && Math.abs(px) < 2.8;
+    enterBtn.hidden = true;
     if (garageReady && !inside) {
       if (!visited.has(5)) show(5);
-      if (auto) enterHouse();
+      enterHouse();
+      audio.chime();
     }
   }
   function walk(dt) {
@@ -2754,6 +2899,7 @@ export async function startDrive() {
       drive(dt);
       stepProps(dt);
     }
+    audio.update(dt, vel, inside ? 0 : lakeAmount(px, pz), inside);
   }
   const focus = new T.Vector3(),
     desired = new T.Vector3(),
@@ -2838,8 +2984,8 @@ export async function startDrive() {
     if (inside) {
       avatar.position.set(roomX, 0.08, roomZ);
       avatar.rotation.y = roomYaw;
-      camera.position.set(11.5, 15.4, -15.5);
-      camera.lookAt(0, 0.5, 0);
+      camera.position.set(roomX + 9.2, 11.6, roomZ - 12.2);
+      camera.lookAt(roomX, 0.9, roomZ);
       camera.updateMatrixWorld();
       post.render(room);
       labels.forEach((el) => (el.hidden = true));
