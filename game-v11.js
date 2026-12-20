@@ -1,36 +1,17 @@
-import { lighting } from "./light.js?v=18";
-import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=18";
+import { lighting } from "./light.js?v=19";
+import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=19";
 import { streets, spur, roadAt, phase, approach } from "./roads.js";
-import { integrate } from "./physics.js?v=18";
-import { createAudio } from "./audio.js?v=18";
+import { integrate } from "./physics.js?v=19";
+import { createAudio } from "./audio.js?v=19";
 // V11 keeps the opening drive and portfolio stops, and raises model, light and contact feedback.
 export async function startDrive() {
   const T =
     await import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js");
-  function mergeGeometries(parts) {
-    const merged = new T.BufferGeometry();
-    const positions = [],
-      normals = [],
-      indices = [];
-    let offset = 0;
-    for (const geo of parts) {
-      const pos = geo.getAttribute("position");
-      const nor = geo.getAttribute("normal");
-      const idx = geo.getIndex();
-      for (let i = 0; i < pos.count; i++) {
-        positions.push(pos.getX(i), pos.getY(i), pos.getZ(i));
-        normals.push(nor.getX(i), nor.getY(i), nor.getZ(i));
-      }
-      if (idx)
-        for (let i = 0; i < idx.count; i++) indices.push(idx.getX(i) + offset);
-      else for (let i = 0; i < pos.count; i++) indices.push(offset + i);
-      offset += pos.count;
-    }
-    merged.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
-    merged.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
-    merged.setIndex(indices);
-    return merged;
-  }
+  const { FontLoader } = await import("./vendor/FontLoader.js?v=19");
+  const { TextGeometry } = await import("./vendor/TextGeometry.js?v=19");
+  const letterFont = await new FontLoader().loadAsync(
+    "./fonts/helvetiker_bold.typeface.json",
+  );
   const host = document.querySelector("#drive"),
     canvas = document.querySelector("#drive-world");
   const $ = (id) => document.getElementById(id),
@@ -584,36 +565,6 @@ export async function startDrive() {
       cool: 0,
     });
   }
-  function sign(d, l, title, sub) {
-    const p = pos(d, l),
-      g = new T.Group();
-    g.position.copy(p);
-    g.rotation.y = Math.atan2(17, -23);
-    scene.add(g);
-    for (const x of [-0.85, 0.85])
-      box(0.12, 2.1, 0.12, mat.dark, x, 1.05, 0, g);
-    box(2.3, 0.95, 0.14, mat.dark, 0, 2.08, 0, g);
-    mesh(
-      new T.PlaneGeometry(2.2, 0.83),
-      label(title, sub),
-      0,
-      2.08,
-      -0.078,
-      g,
-      false,
-    ).rotation.y = Math.PI;
-    mesh(
-      new T.PlaneGeometry(2.2, 0.83),
-      label(title, sub),
-      0,
-      2.08,
-      0.078,
-      g,
-      false,
-    );
-    knockable(g, 1.35);
-    return g;
-  }
   const stops = [
     {
       z: 12,
@@ -680,80 +631,50 @@ export async function startDrive() {
     scene.add(g);
     return g;
   }
-  const letterFace = M("#fffdf8", {
-    roughness: 0.38,
-    emissive: "#ffe7c2",
-    emissiveIntensity: 0.22,
+  const letterFace = M("#fffaf3", {
+    roughness: 0.36,
+    metalness: 0.02,
+    emissive: "#ffe0b8",
+    emissiveIntensity: 0.18,
   });
-  const letterSide = M("#2c3d42", { roughness: 0.5 });
-  function sampleLetter(ch, height) {
-    const canvas = document.createElement("canvas");
-    canvas.width = 72;
-    canvas.height = 96;
-    const q = canvas.getContext("2d");
-    q.clearRect(0, 0, 72, 96);
-    q.fillStyle = "#fff";
-    q.font = "900 78px Arial, sans-serif";
-    q.textAlign = "center";
-    q.textBaseline = "middle";
-    q.fillText(ch, 36, 50);
-    const img = q.getImageData(0, 0, 72, 96).data;
-    const cols = 8,
-      rows = 12;
-    const cell = height / rows;
-    const depth = Math.max(0.46, height * 0.24);
-    const faceParts = [],
-      sideParts = [];
-    let minX = 99,
-      maxX = -99;
-    for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < cols; col++) {
-        let hits = 0,
-          samples = 0;
-        const x0 = Math.floor((col * 72) / cols),
-          x1 = Math.floor(((col + 1) * 72) / cols),
-          y0 = Math.floor((row * 96) / rows),
-          y1 = Math.floor(((row + 1) * 96) / rows);
-        for (let y = y0; y < y1; y++)
-          for (let x = x0; x < x1; x++) {
-            const i = (y * 72 + x) * 4;
-            samples++;
-            if (img[i + 3] > 80 && img[i] > 150) hits++;
-          }
-        if (hits < samples * 0.28) continue;
-        const bx = (col + 0.5 - cols / 2) * cell * 0.78;
-        const by = (rows - row - 0.5) * cell;
-        minX = Math.min(minX, bx);
-        maxX = Math.max(maxX, bx);
-        const side = new T.BoxGeometry(cell * 0.86, cell * 0.86, depth);
-        side.translate(bx, by, 0);
-        sideParts.push(side);
-        const face = new T.BoxGeometry(cell * 0.74, cell * 0.74, depth * 0.92);
-        face.translate(bx, by, depth * 0.08);
-        faceParts.push(face);
-      }
-    }
+  const letterSide = M("#4a342c", { roughness: 0.48 });
+  function makeLetter(ch, height) {
+    const geo = new TextGeometry(ch, {
+      font: letterFont,
+      size: height,
+      depth: height * 0.32,
+      curveSegments: mobile ? 3 : 6,
+      bevelEnabled: true,
+      bevelThickness: height * 0.028,
+      bevelSize: height * 0.016,
+      bevelOffset: 0,
+      bevelSegments: 2,
+    });
+    geo.computeBoundingBox();
+    let bb = geo.boundingBox;
+    const fit = height / Math.max(0.001, bb.max.y - bb.min.y);
+    geo.scale(fit, fit, fit);
+    geo.computeBoundingBox();
+    bb = geo.boundingBox;
+    const width = bb.max.x - bb.min.x;
+    geo.translate(
+      -(bb.min.x + bb.max.x) / 2,
+      -bb.min.y,
+      -(bb.min.z + bb.max.z) / 2,
+    );
+    const letter = new T.Mesh(geo, [letterFace, letterSide]);
+    letter.castShadow = true;
+    letter.receiveShadow = true;
     const g = new T.Group();
-    if (sideParts.length) {
-      const sideGeo = mergeGeometries(sideParts);
-      const faceGeo = mergeGeometries(faceParts);
-      sideParts.forEach((geo) => geo.dispose());
-      faceParts.forEach((geo) => geo.dispose());
-      const sideMesh = new T.Mesh(sideGeo, letterSide);
-      const faceMesh = new T.Mesh(faceGeo, letterFace);
-      sideMesh.castShadow = faceMesh.castShadow = true;
-      sideMesh.receiveShadow = faceMesh.receiveShadow = true;
-      g.add(sideMesh, faceMesh);
-    }
-    const width = Math.max(height * 0.34, maxX - minX + cell);
+    g.add(letter);
     return { g, width };
   }
   function placeWord(text, x, z, yaw, height, stop = -1, span = 0) {
     const chars = [...text.toUpperCase()];
     const letters = chars.map((ch) =>
-      ch === " " ? { g: null, width: height * 0.34 } : sampleLetter(ch, height),
+      ch === " " ? { g: null, width: height * 0.36 } : makeLetter(ch, height),
     );
-    const gap = height * 0.1;
+    const gap = height * 0.14;
     let total =
       letters.reduce((sum, letter) => sum + letter.width, 0) +
       gap * (letters.length - 1);
@@ -778,7 +699,15 @@ export async function startDrive() {
     });
     return anchor;
   }
-  placeWord("HENRY LIU", 0, -20.2, Math.PI, 2.35);
+  placeWord(
+    "HENRY LIU",
+    mobile ? 2.8 : 0,
+    mobile ? -17.4 : -20.2,
+    Math.PI,
+    2.85,
+    -1,
+    mobile ? 7.6 : 0,
+  );
   const stopWords = [
     "RESEARCH",
     "EXPERIENCE",
@@ -797,7 +726,7 @@ export async function startDrive() {
       p.x,
       p.z,
       yaw,
-      wide ? 2.15 : 1.55,
+      wide ? 2.35 : 1.9,
       i,
       wide ? (i === 3 ? 13.5 : 8.6) : 0,
     );
@@ -949,16 +878,7 @@ export async function startDrive() {
     box(0.5, 3.6, 0.5, mat.dark, x, 1.8, 0, gate);
     box(0.9, 0.26, 0.9, mat.curb, x, 0.13, 0, gate);
   }
-  box(10, 0.72, 0.46, mat.dark, 0, 3.8, 0, gate);
-  mesh(
-    new T.PlaneGeometry(6.7, 0.64),
-    label("HENRY LIU", "THE PORTFOLIO DRIVE", "#31563f"),
-    0,
-    3.8,
-    -0.24,
-    gate,
-    false,
-  ).rotation.y = Math.PI;
+  box(10, 0.42, 0.42, mat.dark, 0, 3.55, 0, gate);
   for (let a = 0; a < 12; a++)
     for (let b = 0; b < 2; b++)
       if ((a + b) % 2 === 0)
@@ -971,22 +891,6 @@ export async function startDrive() {
           0.095,
         );
   const flags = [];
-  for (const side of [-1, 1]) {
-    const p = pos(21, side * 5.3),
-      g = groupAt(p.x, p.z);
-    cyl(0.06, 0.08, 3.1, mat.dark, 0, 1.55, 0, g, 8);
-    const banner = mesh(
-      new T.PlaneGeometry(0.74, 1.85, 7, 12),
-      label("SINE", "DRIVE / EXPLORE", "#365e46", "#f7e2a5", 256),
-      side * 0.42,
-      2.07,
-      0,
-      g,
-    );
-    banner.rotation.y = side * 0.1;
-    flags.push(banner);
-    knockable(g, 0.85);
-  }
   const poleM = M("#63776e");
   const lampGroups = [];
   function lamp(p) {
@@ -1511,17 +1415,6 @@ export async function startDrive() {
       box(0.75, 1.7, 0.35, darkTrim, 0, 1.1, -1, g);
       lightBar(g, 0, 1.5, -1.2, 0.5, 0.55);
     }
-    const y = i === 2 || i === 4 ? 4.3 : i === 0 ? 3.2 : 3.25;
-    const plaque = mesh(
-      new T.PlaneGeometry(3.6, 0.68),
-      label(title, "0" + (i + 1) + "  /  DISCOVER", "#263a40", "#abffe5"),
-      0,
-      y,
-      -2.78,
-      g,
-      false,
-    );
-    plaque.rotation.y = Math.PI;
     return g;
   }
   for (let i = 0; i < stops.length; i++) {
@@ -1954,16 +1847,6 @@ export async function startDrive() {
     box(2.0, 0.03, 4.2, mat.dark, 0, 0.21, 0.2, g, false);
     for (let x of [-1.3, 1.3])
       box(0.08, 0.035, 4.4, glowMat, x, 0.25, 0.2, g, false);
-    let t = mesh(
-      new T.PlaneGeometry(5.1, 0.65),
-      label("HENRY LIU", "HOME / PARK HERE", "#263a40", "#b6ffe3"),
-      0,
-      2.94,
-      -4.03,
-      g,
-      false,
-    );
-    t.rotation.y = Math.PI;
     const h = building(-8.1, 167.4, 2, true);
     h.rotation.y = 0;
     for (let j = 0; j < 4; j++)
@@ -3319,9 +3202,6 @@ export async function startDrive() {
       dot.setAttribute("cx", clamp(60 + px * 0.51, 8, 112));
       dot.setAttribute("cy", clamp(112 - (pz + 26) * 0.52, 8, 119));
     }
-    $("drive-speed").textContent = inside
-      ? "ON FOOT"
-      : (vel < -0.2 ? "R · " : "") + Math.round(Math.abs(vel) * 3.6) + " km/h";
     const count = $("drive-count"),
       progress = $("drive-progress");
     if (count)
