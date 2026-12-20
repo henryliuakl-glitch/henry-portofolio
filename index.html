@@ -199,6 +199,6 @@ if('IntersectionObserver'in window)new IntersectionObserver(e=>{visible=e[0].isI
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(frame);frame=0;keys.clear();hold.clear();autoSet(false);speed=0}else resume()});addEventListener('resize',resize);resize();updateHUD();resume();
 };
 </script><script type="module">
-import {startDrive} from './game-v9.js?v=9';
+import {startDrive} from './game-v10.js?v=10';
 try{await startDrive()}catch(error){console.warn('3D renderer unavailable; using compatibility mode',error);const canvas=document.querySelector('#drive-world');canvas.replaceWith(canvas.cloneNode());document.querySelector('#drive-stops').replaceChildren();document.querySelector('#drive').dataset.engine='canvas';window.startCanvasFallback();}
 </script><script type="module" src="./profile-avatar.js"></script><script>document.querySelectorAll('.nz-dot').forEach((d,i)=>d.style.setProperty('--dy',String(i%13/4)));document.querySelector('.nz-location').addEventListener('click',e=>{const b=e.currentTarget;b.setAttribute('aria-expanded',String(b.getAttribute('aria-expanded')!=='true'))});</script></body></html>

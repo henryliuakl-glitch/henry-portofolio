@@ -27,9 +27,10 @@ with ThreadingHTTPServer(('127.0.0.1',0), SimpleHTTPRequestHandler) as server, s
     page=browser.new_page()
     errors=[]
     page.on('pageerror',lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type=="error" and ("WebGL" in msg.text or "Shader" in msg.text) else None)
     if os.getenv('THREE_JS'):
         page.route('**/three.module.js',lambda r:r.fulfill(path=os.environ['THREE_JS'],content_type='application/javascript'))
-    page.route('**/game-v9.js*',instrument)
+    page.route('**/game-v10.js*',instrument)
     page.goto(f'http://127.0.0.1:{server.server_port}/')
     page.wait_for_selector('#drive[data-engine=webgl]')
     def run(seconds=0,**params):
@@ -60,5 +61,11 @@ with ThreadingHTTPServer(('127.0.0.1',0), SimpleHTTPRequestHandler) as server, s
             page.screenshot(path=f"{os.environ['SHOT_DIR']}/{w}.jpg")
     page.locator('#drive a[href="#standard"]').first.click()
     assert page.url.endswith('#standard')
+    # Fresh mobile boot exercises the low-cost shader variant, not just a CSS resize.
+    page.reload()
+    page.wait_for_selector('#drive[data-engine=webgl]')
+    page.wait_for_timeout(500)
+    if os.getenv('SHOT_DIR'):
+        page.screenshot(path=f"{os.environ['SHOT_DIR']}/mobile.jpg")
     assert not errors,errors
     browser.close()

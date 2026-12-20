@@ -1,0 +1,2597 @@
+import { lighting } from "./light.js";
+import { terrain, foliage, swift, flax, pondShader } from "./art.js";
+import { streets, spur, roadAt, phase, approach } from "./roads.js";
+import { integrate } from "./physics.js";
+export async function startDrive() {
+  const T =
+    await import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js");
+  const host = document.querySelector("#drive"),
+    canvas = document.querySelector("#drive-world");
+  const $ = (id) => document.getElementById(id),
+    mobile = matchMedia("(max-width:760px)").matches,
+    reduce = matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const renderer = new T.WebGLRenderer({
+    canvas,
+    antialias: !mobile,
+    alpha: false,
+    powerPreference: "high-performance",
+  });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, mobile ? 1.35 : 1.8));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.outputColorSpace = T.SRGBColorSpace;
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  const scene = new T.Scene();
+  scene.background = new T.Color("#48576a");
+  scene.fog = new T.Fog("#657b83", 80, 180);
+  const camera = new T.OrthographicCamera(-15, 15, 10, -10, 0.1, 260);
+  const post = lighting(T, renderer, camera, mobile);
+  const hemi = new T.HemisphereLight("#c4d3ff", "#765378", 1.65);
+  scene.add(hemi);
+  const sun = new T.DirectionalLight("#ffce99", 3.4);
+  sun.position.set(-31, 27, -16);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
+  sun.shadow.camera.left = -28;
+  sun.shadow.camera.right = 28;
+  sun.shadow.camera.top = 28;
+  sun.shadow.camera.bottom = -28;
+  sun.shadow.camera.near = 0.1;
+  sun.shadow.camera.far = 100;
+  sun.shadow.normalBias = 0.025;
+  sun.shadow.bias = -0.0003;
+  scene.add(sun, sun.target);
+  const rim = new T.DirectionalLight("#75c8ce", 0.65);
+  rim.position.set(20, 12, 35);
+  scene.add(rim);
+  const M = (c, extra = {}) =>
+    new T.MeshStandardMaterial({ color: c, roughness: 0.87, ...extra });
+  const mat = {
+    grass: M("#a9c585"),
+    road: M("#58617a"),
+    curb: M("#d5b799"),
+    path: M("#d8c6b0"),
+    white: M("#fff0d3"),
+    yellow: M("#edc95c"),
+    dark: M("#263a40"),
+    trunk: M("#755143"),
+    glass: M("#294e66", { roughness: 0.3, metalness: 0.12 }),
+    silver: M("#d4dedf", { metalness: 0.48, roughness: 0.27 }),
+    rubber: M("#202826"),
+    red: M("#bc4436"),
+    green: M("#397957"),
+    roof: M("#687d71"),
+    cream: M("#f4dfb4"),
+  };
+  // Procedural surface grain in world coordinates; avoids stretched textures on long roads.
+  function pavement() {
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const q = c.getContext("2d");
+    q.fillStyle = "#d3d3d3";
+    q.fillRect(0, 0, 256, 256);
+    {
+      q.strokeStyle = "#a2a2a2";
+      q.lineWidth = 2;
+      for (let y = 0; y < 256; y += 32) {
+        q.beginPath();
+        q.moveTo(0, y);
+        q.lineTo(256, y);
+        q.stroke();
+        for (let x = y % 64 ? 16 : 0; x < 256; x += 32) {
+          q.beginPath();
+          q.moveTo(x, y);
+          q.lineTo(x, y + 32);
+          q.stroke();
+        }
+      }
+    }
+    const t = new T.CanvasTexture(c);
+    t.wrapS = t.wrapT = T.RepeatWrapping;
+    t.colorSpace = T.SRGBColorSpace;
+    t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    return t;
+  }
+
+  mat.path.map = pavement();
+  terrain(T, mat);
+  const geometry = new Map();
+  function cubeGeo(w, h, d) {
+    const k = [w, h, d].join(",");
+    if (!geometry.has(k)) geometry.set(k, new T.BoxGeometry(w, h, d));
+    return geometry.get(k);
+  }
+  function mesh(g, m, x = 0, y = 0, z = 0, parent = scene, shadow = true) {
+    const o = new T.Mesh(g, m);
+    o.position.set(x, y, z);
+    o.castShadow = shadow;
+    o.receiveShadow = true;
+    parent.add(o);
+    return o;
+  }
+  function box(w, h, d, m, x, y, z, parent = scene, shadow = true) {
+    return mesh(cubeGeo(w, h, d), m, x, y, z, parent, shadow);
+  }
+  function cyl(r1, r2, h, m, x, y, z, parent = scene, n = 12) {
+    return mesh(new T.CylinderGeometry(r1, r2, h, n), m, x, y, z, parent);
+  }
+  const V = (x, z) => new T.Vector3(x, 0, z);
+  const points = [
+    [0, -25],
+    [0, -10],
+    [0, 18],
+    [0, 40],
+    [0, 56],
+    [0, 76],
+    [2, 84],
+    [6.5, 90.5],
+    [8.5, 96],
+    [6.5, 102],
+    [2, 108],
+    [0, 116],
+    [0, 140],
+    [0, 153],
+    [0, 163],
+  ].map((p) => V(...p));
+  const route = new T.CatmullRomCurve3(points, false, "centripetal");
+  route.arcLengthDivisions = 1500;
+  const length = route.getLength();
+  const at = (d) => route.getPointAt(T.MathUtils.clamp(d / length, 0, 1)),
+    tangent = (d) =>
+      route.getTangentAt(T.MathUtils.clamp(d / length, 0, 1)).normalize();
+  const left = (d) => {
+    const t = tangent(d);
+    return new T.Vector3(t.z, 0, -t.x);
+  };
+  const pos = (d, l = 0) => at(d).addScaledVector(left(d), l);
+  function nearest(x, z) {
+    let best = Infinity,
+      bd = 0;
+    for (let d = 0; d <= length; d += 0.8) {
+      let p = at(d),
+        a = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (a < best) {
+        best = a;
+        bd = d;
+      }
+    }
+    return bd;
+  }
+  function strip(l1, l2, y, material, start = 0, finish = length) {
+    const vertices = [],
+      indices = [];
+    let n = Math.max(2, Math.ceil((finish - start) / 0.65));
+    for (let i = 0; i <= n; i++) {
+      const d = start + ((finish - start) * i) / n,
+        a = pos(d, l1),
+        b = pos(d, l2);
+      vertices.push(a.x, y, a.z, b.x, y, b.z);
+      if (i < n) {
+        let k = i * 2;
+        indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+    g.setIndex(indices);
+    const uv = [];
+    for (let i = 0; i < vertices.length; i += 3)
+      uv.push(vertices[i] / 3, vertices[i + 2] / 3);
+    g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    const o = mesh(g, material, 0, 0, 0, scene, false);
+    o.material.side = T.DoubleSide;
+    return o;
+  }
+  // Road geometry is independent of the guided route. Junction arms are actual connected roads.
+  const islandX = 0,
+    islandZ = 96,
+    outer = 12.8,
+    inner = 5.4,
+    half = 3.5;
+  box(270, 0.3, 270, mat.grass, 0, -0.2, 67, scene, false);
+  function flat(w, d, m, x, z, y = 0.04) {
+    return box(w, 0.045, d, m, x, y, z, scene, false);
+  }
+  function rectRoad(x1, x2, z1, z2, axis, marks = true) {
+    const x = (x1 + x2) / 2,
+      z = (z1 + z2) / 2,
+      w = x2 - x1,
+      d = z2 - z1;
+    flat(
+      w + (axis === "z" ? 2.7 : 0),
+      d + (axis === "x" ? 2.7 : 0),
+      mat.path,
+      x,
+      z,
+      0.018,
+    );
+    flat(
+      w + (axis === "z" ? 0.55 : 0),
+      d + (axis === "x" ? 0.55 : 0),
+      mat.curb,
+      x,
+      z,
+      0.038,
+    );
+    flat(w, d, mat.road, x, z, 0.065);
+    if (!marks) return;
+    if (axis === "z") {
+      for (const xx of [x1 + 0.17, x2 - 0.17]) {
+        const cut =
+          x1 === 44.5 && xx < 45 && z1 < 22
+            ? 22
+            : x1 === -3.5 && xx > 3 && z1 < 39 && z2 > 39
+              ? 39
+              : null;
+        if (cut === null) flat(0.095, d, mat.white, xx, z, 0.101);
+        else
+          for (const [a, b] of [
+            [z1, cut - 2],
+            [cut + 2, z2],
+          ])
+            flat(0.095, b - a, mat.white, xx, (a + b) / 2, 0.101);
+      }
+      for (let p = z1 + 1.1; p < z2 - 1; p += 4.1)
+        flat(0.11, Math.min(1.75, z2 - p), mat.white, x, p, 0.104);
+    } else {
+      for (const zz of [z1 + 0.17, z2 - 0.17])
+        flat(w, 0.095, mat.white, x, zz, 0.101);
+      for (let p = x1 + 1.1; p < x2 - 1; p += 4.1)
+        flat(Math.min(1.75, x2 - p), 0.11, mat.white, p, z, 0.104);
+    }
+  }
+  // No lane lines pass through the signal junction.
+  for (const [a, b, c, d, axis] of streets) {
+    if (axis) rectRoad(a, b, c, d, axis);
+    else flat(b - a, d - c, mat.road, (a + b) / 2, (c + d) / 2, 0.065);
+  }
+
+  // circular annulus, raised central island, two marked circulating lanes
+  function ringSurface(r1, r2, y, m) {
+    const o = mesh(
+      new T.RingGeometry(r1, r2, 96),
+      m,
+      0,
+      y,
+      islandZ,
+      scene,
+      false,
+    );
+    o.rotation.x = -Math.PI / 2;
+    return o;
+  }
+  ringSurface(inner, outer + 1.2, 0.024, mat.path);
+  ringSurface(inner, outer + 0.34, 0.043, mat.curb);
+  ringSurface(inner, outer, 0.087, mat.road);
+  cyl(inner, inner + 0.18, 0.26, mat.curb, 0, 0.145, islandZ, scene, 64);
+  cyl(
+    inner - 0.29,
+    inner - 0.29,
+    0.18,
+    M("#82965d"),
+    0,
+    0.29,
+    islandZ,
+    scene,
+    64,
+  );
+  function arcMark(radius, a, b, width, material) {
+    const vertices = [],
+      ids = [];
+    let n = Math.ceil(((b - a) * radius) / 0.22);
+    for (let j = 0; j <= n; j++) {
+      const t = a + ((b - a) * j) / n;
+      for (const r of [radius - width / 2, radius + width / 2])
+        vertices.push(r * Math.cos(t), 0.123, islandZ + r * Math.sin(t));
+      if (j < n) {
+        let k = j * 2;
+        ids.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+    g.setIndex(ids);
+    g.computeVertexNormals();
+    material.side = T.DoubleSide;
+    mesh(g, material, 0, 0, 0, scene, false);
+  }
+  for (let j = 0; j < 24; j++)
+    arcMark(
+      9.0,
+      (j * Math.PI) / 12,
+      (j * Math.PI) / 12 + 0.145,
+      0.115,
+      mat.white,
+    );
+  for (let q = 0; q < 4; q++)
+    arcMark(
+      12.48,
+      (q * Math.PI) / 2 + 0.31,
+      ((q + 1) * Math.PI) / 2 - 0.31,
+      0.09,
+      mat.white,
+    );
+  // Four approach markings and give-way triangles; no lines across the circulating lanes.
+  function markingTriangle(x, z, angle) {
+    const g = new T.BufferGeometry();
+    g.setAttribute(
+      "position",
+      new T.Float32BufferAttribute(
+        [-0.27, 0.129, 0.3, 0.27, 0.129, 0.3, 0, 0.129, -0.31],
+        3,
+      ),
+    );
+    g.computeVertexNormals();
+    const o = mesh(g, mat.white, x, 0, z, scene, false);
+    o.rotation.y = angle;
+  }
+  for (let q = 0; q < 4; q++) {
+    const a = (q * Math.PI) / 2;
+    for (let j = 0; j < 4; j++) {
+      let x = 0.38 + j * 0.68,
+        z = -13.3;
+      markingTriangle(
+        x * Math.cos(a) + z * Math.sin(a),
+        islandZ - x * Math.sin(a) + z * Math.cos(a),
+        a,
+      );
+    }
+  }
+  for (let j = 0; j < 12; j++) {
+    const a = (j * Math.PI) / 6;
+    const x = 3.65 * Math.cos(a),
+      z = islandZ + 3.65 * Math.sin(a);
+    cyl(
+      0.35,
+      0.52,
+      0.4,
+      j % 2 ? M("#bcaa68") : M("#527b54"),
+      x,
+      0.51,
+      z,
+      scene,
+      7,
+    );
+  }
+  // Zebra crossing and stop bars on all four approaches of the signal junction.
+  for (let j = -5; j <= 5; j++) {
+    flat(0.32, 1.65, mat.white, j * 0.57, 50.5, 0.106);
+    flat(0.32, 1.65, mat.white, j * 0.57, 61.5, 0.106);
+    flat(1.65, 0.32, mat.white, -5.5, 56 + j * 0.57, 0.106);
+    flat(1.65, 0.32, mat.white, 5.5, 56 + j * 0.57, 0.106);
+  }
+  flat(3.2, 0.16, mat.white, 1.75, 48.8, 0.109);
+  flat(3.2, 0.16, mat.white, -1.75, 63.2, 0.109);
+  flat(0.16, 3.2, mat.white, -7.0, 54.25, 0.109);
+  flat(0.16, 3.2, mat.white, 7.0, 57.75, 0.109);
+  // A real drive-through merge from the west side.
+  function straightPatch(x1, z1, x2, z2, w, material, y) {
+    const dx = x2 - x1,
+      dz = z2 - z1,
+      len = Math.hypot(dx, dz),
+      o = flat(w, len, material, (x1 + x2) / 2, (z1 + z2) / 2, y);
+    o.rotation.y = Math.atan2(dx, dz);
+    return o;
+  }
+  // Keep the side street clear at the merge entrance.
+  for (const p of spur) straightPatch(...p, 3.2, mat.road, 0.069);
+  for (const x of [-48, 48])
+    for (const z of [56, 96]) {
+      for (let j = 0; j < 4; j++)
+        markingTriangle(
+          x - Math.sign(x) * 4,
+          z - Math.sign(x) * (0.45 + j * 0.74),
+          (Math.sign(x) * Math.PI) / 2,
+        );
+    }
+  for (let i = 0; i < 5; i++) {
+    const t = i / 5;
+    straightPatch(
+      19 - 16 * t,
+      22 + 17 * t,
+      19 - 16 * (t + 0.09),
+      22 + 17 * (t + 0.09),
+      0.09,
+      mat.white,
+      0.11,
+    );
+  }
+  // Garage driveway and parking apron at the end of the road.
+  flat(8.4, 12.5, mat.path, 0, 160.5, 0.038);
+  flat(6.8, 12.5, mat.road, 0, 160.5, 0.065);
+  flat(0.11, 8, mat.white, -2.9, 159.8, 0.108);
+  flat(0.11, 8, mat.white, 2.9, 159.8, 0.108);
+  function label(text, sub = "", bg = "#234a39", fg = "#fff2d4", width = 512) {
+    const c = document.createElement("canvas");
+    c.width = width;
+    c.height = 256;
+    c.width = Math.max(1024, width * 2);
+    const q = c.getContext("2d");
+    q.fillStyle = bg;
+    q.fillRect(0, 0, c.width, c.height);
+    q.strokeStyle = fg;
+    q.lineWidth = 5;
+    q.strokeRect(9, 9, c.width - 18, c.height - 18);
+    q.fillStyle = fg;
+    q.textAlign = "center";
+    q.textBaseline = "middle";
+    q.font = text === "SINE" ? "900 218px system-ui" : "bold 82px system-ui";
+    q.fillText(text, c.width / 2, sub ? 88 : 128, c.width - 64);
+    if (sub) {
+      q.font = "600 47px system-ui";
+      q.fillText(sub, c.width / 2, 185, c.width - 64);
+    }
+    const tex = new T.CanvasTexture(c);
+    tex.colorSpace = T.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    return new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide });
+  }
+  function sign(d, l, title, sub) {
+    const p = pos(d, l),
+      g = new T.Group();
+    g.position.copy(p);
+    g.rotation.y = Math.atan2(17, -23);
+    scene.add(g);
+    for (const x of [-0.85, 0.85])
+      box(0.12, 2.1, 0.12, mat.dark, x, 1.05, 0, g);
+    box(2.3, 0.95, 0.14, mat.dark, 0, 2.08, 0, g);
+    mesh(
+      new T.PlaneGeometry(2.2, 0.83),
+      label(title, sub),
+      0,
+      2.08,
+      -0.078,
+      g,
+      false,
+    ).rotation.y = Math.PI;
+    mesh(
+      new T.PlaneGeometry(2.2, 0.83),
+      label(title, sub),
+      0,
+      2.08,
+      0.078,
+      g,
+      false,
+    );
+    return g;
+  }
+  const stops = [
+    {
+      z: 12,
+      title: "Research",
+      name: "A foundation in science",
+      metric: "MSc Physics · 2023",
+      copy: "Machine learning and computational materials research at Harbin Institute of Technology. A second-author SCI publication and a master’s thesis.",
+      href: "#research",
+    },
+    {
+      z: 38,
+      title: "Experience",
+      name: "From research to practical work",
+      metric: "2023–2025",
+      copy: "A-Level physics teaching in English and hands-on swimming pool and residential facilities maintenance in Auckland.",
+      href: "#experience",
+    },
+    {
+      z: 65,
+      title: "CuS Academy",
+      name: "CuS Academy",
+      metric: "100+ students served",
+      copy: "Digital question banks, automated test generation, virtual laboratories and notebooks. 704 social followers and 53 registered accounts.",
+      href: "#cus-case",
+    },
+    {
+      z: 86,
+      title: "Sine Driving",
+      name: "Sine Driving School",
+      metric: "1,000+ learners served",
+      copy: "Content-led driving education brand with 2,766 Xiaohongshu followers and approximately 17,000 likes and saves.",
+      href: "#sine-case",
+    },
+    {
+      z: 118,
+      title: "SafeInNZ",
+      name: "Digital products & search",
+      metric: "343 registered accounts",
+      copy: "Theory quizzes, test routes, digital logbooks and AI tutor. Recorded first-page Google visibility and inclusion in a five-school ChatGPT recommendation test.",
+      href: "#safeinnz-case",
+    },
+    {
+      z: 150,
+      title: "Contact",
+      name: "Let’s talk.",
+      metric: "Auckland, New Zealand",
+      copy: "Open to full-time opportunities in business operations, digital growth and applied AI. Explore the full portfolio or get in touch.",
+      href: "#contact",
+    },
+  ].map((s, i) => ({
+    ...s,
+    d: nearest(i === 3 ? 8.5 : 0, i === 3 ? 96 : s.z),
+  }));
+  const beaconMat = M("#68f7db", {
+    emissive: "#22bba8",
+    emissiveIntensity: 1.4,
+  });
+  const beacons = [],
+    signAnchors = [];
+  stops.forEach((s, i) => {
+    const sg = sign(s.d, -5.9, s.title, "PORTFOLIO  /  0" + (i + 1));
+    signAnchors.push(sg);
+    const p = pos(s.d, -4.2);
+    const b = mesh(
+      new T.TorusGeometry(0.55, 0.055, 6, 24),
+      beaconMat,
+      p.x,
+      1.15,
+      p.z,
+    );
+    b.rotation.x = Math.PI / 2;
+    beacons.push(b);
+    flat(1.9, 2.0, mat.path, p.x, p.z, 0.04);
+  });
+  function groupAt(x, z) {
+    const g = new T.Group();
+    g.position.set(x, 0, z);
+    scene.add(g);
+    return g;
+  }
+  const houseColors = ["#e2bf9a", "#eed7bc", "#7ca5a4", "#dba480"],
+    houseM = houseColors.map((c) => M(c));
+  const roofM = ["#4b6175", "#9f6460", "#537a78"].map((c) => M(c));
+  function gable(g, w, d, h, rise, m) {
+    const ww = w / 2 + 0.24,
+      dd = d / 2 + 0.25,
+      y = h + 0.04;
+    const a = [-ww, y, -dd],
+      b = [ww, y, -dd],
+      c = [0, y + rise, -dd],
+      D = [-ww, y, dd],
+      E = [ww, y, dd],
+      F = [0, y + rise, dd];
+    const v = [...a, ...b, ...c, ...D, ...E, ...F];
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(v, 3));
+    geo.setIndex([
+      0, 2, 1, 3, 4, 5, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 4, 0, 1, 4, 0, 4, 3,
+    ]);
+    geo.computeVertexNormals();
+    m.side = T.DoubleSide;
+    mesh(geo, m, 0, 0, 0, g);
+    box(0.1, 0.1, d + 0.56, mat.dark, 0, y + rise + 0.03, 0, g);
+    for (const x of [-ww, ww])
+      box(0.09, 0.11, d + 0.54, mat.cream, x, y - 0.025, 0, g);
+    for (let j = 0; j < 5; j++) {
+      const z = -dd + ((j + 0.5) * d) / 5;
+      for (let side of [-1, 1]) {
+        const o = box(
+          Math.hypot(ww, rise),
+          0.025,
+          0.035,
+          mat.dark,
+          side * ww * 0.5,
+          y + rise * 0.5 + 0.035,
+          z,
+          g,
+          false,
+        );
+        o.rotation.z = side * -Math.atan2(rise, ww);
+      }
+    }
+  }
+  const buildingBounds = [];
+  const windowLight = M("#ffd8a1", {
+    emissive: "#ff9942",
+    emissiveIntensity: 1.3,
+  });
+  const lampLight = M("#fff5d9", {
+    emissive: "#ffce78",
+    emissiveIntensity: 3.2,
+  });
+  function building(x, z, n, large = false) {
+    const g = groupAt(x, z);
+    g.rotation.y = n % 2 ? 0.12 : -0.1;
+    const w = large ? 6.7 : 4.8,
+      d = large ? 5.2 : 3.7,
+      h = large ? 3.3 : 2.5;
+    buildingBounds.push({ x, z, w: w / 2 + 0.45, d: d / 2 + 0.45 });
+    box(w, h, d, houseM[n % 4], 0, h / 2, 0, g);
+    gable(g, w, d, h, 1.45, roofM[n % 3]);
+    box(0.9, 1.8, 0.08, mat.dark, 0.5, 0.9, -d / 2 - 0.05, g);
+    for (let side of [-1, 1]) {
+      box(1.35, 0.99, 0.1, mat.cream, side * 1.45, 1.52, -d / 2 - 0.06, g);
+      box(
+        1.2,
+        0.83,
+        0.12,
+        (n + side) % 3 ? windowLight : mat.glass,
+        side * 1.45,
+        1.52,
+        -d / 2 - 0.12,
+        g,
+      );
+      box(0.05, 0.88, 0.13, mat.cream, side * 1.45, 1.52, -d / 2 - 0.14, g);
+      box(1.1, 0.9, 0.11, mat.glass, side * 1.4, 1.55, d / 2 + 0.06, g);
+    }
+    for (const side of [-1, 1]) {
+      box(0.11, 1.18, 1.14, mat.cream, side * w * 0.5, 1.42, 0.28, g);
+      box(
+        0.12,
+        1.01,
+        0.98,
+        n % 2 ? mat.glass : windowLight,
+        side * (w * 0.5 + 0.03),
+        1.42,
+        0.28,
+        g,
+      );
+      box(0.13, 0.055, 1, mat.cream, side * (w * 0.5 + 0.06), 1.53, 0.28, g);
+      box(0.13, 1.05, 0.05, mat.cream, side * (w * 0.5 + 0.06), 1.4, 0.28, g);
+      box(0.14, 1.96, 0.14, mat.cream, side * 1.31, 0.98, -d * 0.5 - 0.93, g);
+    }
+    box(3.05, 0.14, 1.13, roofM[n % 3], 0, 2.05, -d * 0.5 - 0.5, g).rotation.x =
+      -0.1;
+    box(0.43, 1.34, 0.48, mat.trunk, -1.28, h + 1.03, 0.95, g);
+    box(0.55, 0.12, 0.59, mat.cream, -1.28, h + 1.74, 0.95, g);
+    box(w * 0.6, 0.15, 1, mat.path, 0, 0.08, -d / 2 - 0.45, g);
+    return g;
+  }
+  function fence(x, z, count, angle = 0) {
+    buildingBounds.push({
+      x: x + (count - 1) * 0.325,
+      z,
+      w: count * 0.325,
+      d: 0.12,
+    });
+    const g = groupAt(x, z);
+    g.rotation.y = angle;
+    for (let j = 0; j < count; j++) {
+      box(0.12, 0.85, 0.12, mat.cream, j * 0.65, 0.42, 0, g);
+      if (j < count - 1) {
+        box(0.66, 0.1, 0.1, mat.cream, j * 0.65 + 0.32, 0.27, 0, g);
+        box(0.66, 0.1, 0.1, mat.cream, j * 0.65 + 0.32, 0.65, 0, g);
+      }
+    }
+  }
+  const reserved = stops.map((s) => pos(s.d, -9));
+  const nearCross = (p, m = 6) =>
+    Math.abs(p.z - 56) < m || Math.abs(p.z - 96) < m;
+  for (let d = 8; d < length - 10; d += 13) {
+    for (let side of [-1, 1]) {
+      if (side < 0 && stops.some((s) => Math.abs(s.d - d) < 6)) continue;
+      const p = pos(d, side * (10 + (Math.floor(d) % 3)));
+      if (
+        p.z < -19 ||
+        Math.hypot(p.x, p.z - 96) < 17 ||
+        nearCross(p, 9) ||
+        p.z > 136 ||
+        roadAt(p.x, p.z) ||
+        (p.x > 0 && p.z > 15 && p.z < 43)
+      )
+        continue;
+      building(p.x, p.z, Math.floor(d) + (side > 0 ? 1 : 0));
+      fence(p.x + 2, p.z - 2, 5);
+    }
+  }
+  // Landmark districts are built separately below.
+  // Start plaza with a dimensional gateway and painted start line.
+  const start = at(17);
+  const gate = groupAt(start.x, start.z);
+  for (const x of [-4.7, 4.7]) {
+    box(0.5, 3.6, 0.5, mat.dark, x, 1.8, 0, gate);
+    box(0.9, 0.26, 0.9, mat.curb, x, 0.13, 0, gate);
+  }
+  box(10, 0.72, 0.46, mat.dark, 0, 3.8, 0, gate);
+  mesh(
+    new T.PlaneGeometry(6.7, 0.64),
+    label("HENRY LIU", "THE PORTFOLIO DRIVE", "#31563f"),
+    0,
+    3.8,
+    -0.24,
+    gate,
+    false,
+  ).rotation.y = Math.PI;
+  for (let a = 0; a < 12; a++)
+    for (let b = 0; b < 2; b++)
+      if ((a + b) % 2 === 0)
+        flat(
+          0.55,
+          0.55,
+          mat.white,
+          start.x - 3.05 + a * 0.55,
+          start.z + b * 0.55,
+          0.095,
+        );
+  const flags = [];
+  for (const side of [-1, 1]) {
+    const p = pos(21, side * 5.3),
+      g = groupAt(p.x, p.z);
+    cyl(0.06, 0.08, 3.1, mat.dark, 0, 1.55, 0, g, 8);
+    const banner = mesh(
+      new T.PlaneGeometry(0.74, 1.85, 7, 12),
+      label("SINE", "DRIVE / EXPLORE", "#365e46", "#f7e2a5", 256),
+      side * 0.42,
+      2.07,
+      0,
+      g,
+    );
+    banner.rotation.y = side * 0.1;
+    flags.push(banner);
+  }
+  const poleM = M("#63776e");
+  function lamp(p) {
+    if (roadAt(p.x, p.z) || nearCross(p, 5) || Math.abs(p.z - 144) < 5) return;
+    buildingBounds.push({ x: p.x, z: p.z, w: 0.12, d: 0.12 });
+    const g = groupAt(p.x, p.z);
+    cyl(0.075, 0.1, 4, poleM, 0, 2, 0, g, 8);
+    box(1.2, 0.1, 0.1, poleM, -0.55, 3.95, 0, g);
+    box(0.45, 0.12, 0.25, lampLight, -1.1, 3.87, 0, g);
+  }
+  for (let d = 20; d < length; d += 15) lamp(pos(d, 4.7));
+  const signalD = nearest(0, 48.8);
+  const signalLights = [];
+  for (let q = 0; q < 4; q++) {
+    const angle = (q * Math.PI) / 2,
+      p = new T.Vector3(
+        4.15 * Math.cos(angle) + 7.2 * Math.sin(angle),
+        0,
+        56 + 4.15 * Math.sin(angle) - 7.2 * Math.cos(angle),
+      );
+    buildingBounds.push({ x: p.x, z: p.z, w: 0.14, d: 0.14 });
+    let g = groupAt(p.x, p.z);
+    g.rotation.y = -angle;
+    cyl(0.09, 0.12, 3.1, poleM, 0, 1.55, 0, g);
+    box(0.35, 1.05, 0.32, mat.dark, 0, 2.85, 0, g);
+    let lamps = [];
+    for (let i = 0; i < 3; i++) {
+      let m = M("#36443c", { emissive: "#000000", emissiveIntensity: 1.5 });
+      let l = mesh(
+        new T.SphereGeometry(0.105, 12, 8),
+        m,
+        0,
+        3.18 - i * 0.32,
+        -0.18,
+        g,
+      );
+      lamps.push(m);
+    }
+    signalLights.push(lamps);
+  }
+  // Dense but batched landscape: individually shaded tree crowns, grasses and flowers.
+  let seed = 20261220;
+  function rnd() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+  const batches = new Map(),
+    dummy = new T.Object3D();
+  function inst(key, g, m, p, scale, rotation = 0) {
+    if (!batches.has(key)) batches.set(key, { g, m, items: [] });
+    dummy.position.copy(p);
+    dummy.rotation.set(0, rotation, 0);
+    dummy.scale.set(...scale);
+    dummy.updateMatrix();
+    batches.get(key).items.push(dummy.matrix.clone());
+  }
+  function nearLake(x, z, pad = 0) {
+    const u = (x + 23) / 9,
+      v = (127 - z) / 13,
+      a = Math.atan2(v, u);
+    return (
+      Math.hypot(u, v) <
+      1.06 + 0.07 * Math.sin(3 * a) + 0.035 * Math.cos(7 * a) + pad / 9
+    );
+  }
+  const crownGeo = foliage(T, mobile),
+    leafGeo = new T.IcosahedronGeometry(1, 0),
+    trunkGeo = new T.CylinderGeometry(0.13, 0.21, 1, 7);
+  const greens = ["#398369", "#77a752", "#dbac4b", "#cc593a"].map((c) =>
+    M(c, { vertexColors: true, side: T.DoubleSide }),
+  );
+  const grassM = ["#53835c", "#87ab50", "#b9bd65", "#779848"].map((c) => M(c));
+  const floral = ["#f7c85e", "#f1d9a3", "#e68c8e"].map((c) => M(c));
+  for (let d = 3; d < length; d += 2.3) {
+    for (const side of [-1, 1]) {
+      const l = side * (side > 0 ? 10 + rnd() * 15 : 7 + rnd() * 15),
+        p = pos(d, l);
+      if (
+        nearCross(p, 6) ||
+        Math.abs(p.z + 26) < 6 ||
+        Math.hypot(p.x, p.z - 96) < 15 ||
+        reserved.some((q) => q.distanceTo(p) < 5) ||
+        p.z > 138 ||
+        roadAt(p.x, p.z) ||
+        (p.x > 0 && p.z > 15 && p.z < 43)
+      )
+        continue;
+      let h = side > 0 ? 1.5 + rnd() * 1.7 : 2.1 + rnd() * 3.1,
+        idx = Math.floor(rnd() * 4);
+      if (nearLake(p.x, p.z, 1.5)) {
+        // Consume the same seeded draws to keep the rest of the town unchanged.
+        const count = rnd() < 0.62 ? 45 : 15;
+        for (let i = 0; i < count; i++) rnd();
+        continue;
+      }
+      if (rnd() < 0.62) {
+        buildingBounds.push({ x: p.x, z: p.z, w: 0.24, d: 0.24 });
+        inst("trunk", trunkGeo, mat.trunk, new T.Vector3(p.x, h * 0.35, p.z), [
+          1,
+          h * 0.7,
+          1,
+        ]);
+        for (let j = 0; j < 5; j++)
+          inst(
+            "tree" + idx,
+            crownGeo,
+            greens[idx],
+            new T.Vector3(
+              p.x + Math.cos(j * 2.4) * h * 0.24,
+              h * 0.73 + (j % 3) * h * 0.16,
+              p.z + Math.sin(j * 2.4) * h * 0.24,
+            ),
+            [h * 0.38, h * 0.32, h * 0.38],
+            rnd() * 6.28,
+          );
+        for (let j = 0; j < 10; j++) {
+          const a = rnd() * 6.28,
+            rr = h * (0.16 + rnd() * 0.28);
+          inst(
+            "leaves" + idx,
+            leafGeo,
+            floral[idx % 3],
+            new T.Vector3(
+              p.x + Math.cos(a) * rr,
+              h * 0.68 + rnd() * h * 0.55,
+              p.z + Math.sin(a) * rr,
+            ),
+            [h * 0.055, h * 0.045, h * 0.055],
+            rnd() * 6.28,
+          );
+        }
+      } else
+        for (let j = 0; j < 5; j++) {
+          let f = new T.Vector3(
+            p.x + (rnd() - 0.5) * 1.7,
+            0.24,
+            p.z + (rnd() - 0.5) * 1.7,
+          );
+          inst(
+            "bush" + idx,
+            leafGeo,
+            grassM[idx],
+            f,
+            [0.42, 0.42, 0.44],
+            rnd() * 6.28,
+          );
+        }
+    }
+  }
+  const grassGeo = new T.ConeGeometry(0.07, 0.39, 3);
+  for (let i = 0; i < (mobile ? 1800 : 3500); i++) {
+    let d = rnd() * length,
+      l = (rnd() > 0.5 ? 1 : -1) * (5.4 + rnd() * 4),
+      p = pos(d, l);
+    if (
+      nearCross(p, 5) ||
+      Math.hypot(p.x, p.z - 96) < 14 ||
+      roadAt(p.x, p.z) ||
+      p.z > 145 ||
+      (p.x > 0 && p.z > 15 && p.z < 43)
+    )
+      continue;
+    let idx = Math.floor(rnd() * 4);
+    inst(
+      "grass" + idx,
+      grassGeo,
+      grassM[idx],
+      new T.Vector3(p.x, 0.16, p.z),
+      [0.65 + rnd(), 0.5 + rnd(), 0.6 + rnd()],
+      rnd() * 6.28,
+    );
+    if (i % 9 === 0)
+      for (let j = 0; j < 3; j++)
+        inst(
+          "flower" + (idx % 3),
+          leafGeo,
+          floral[idx % 3],
+          new T.Vector3(
+            p.x + (rnd() - 0.5) * 0.28,
+            0.38 + rnd() * 0.09,
+            p.z + (rnd() - 0.5) * 0.28,
+          ),
+          [0.095, 0.075, 0.095],
+        );
+  }
+  const fan = flax(T),
+    fanMat = M("#ffffff", { vertexColors: true, side: T.DoubleSide });
+  function plant(x, z, y, size, a) {
+    inst("harakeke", fan, fanMat, V(x, z).setY(y), [size, size, size], a);
+  }
+  for (let j = 0; j < 66; j++) {
+    const a = j * 2.4,
+      r = 1.1 + 3.53 * Math.sqrt(j / 66);
+    plant(
+      Math.cos(a) * r,
+      96 + Math.sin(a) * r,
+      0.36,
+      0.65 + 0.24 * Math.cos(a * 5),
+      a,
+    );
+  }
+  for (let j = 0; j < 70; j++) {
+    const a = j * 2.4,
+      r =
+        1.13 +
+        0.07 * Math.sin(3 * a) +
+        0.035 * Math.cos(7 * a) +
+        0.06 * Math.sin(j * 8);
+    plant(
+      -23 + Math.cos(a) * 9 * r,
+      127 - Math.sin(a) * 13 * r,
+      -0.04,
+      0.82 + 0.32 * Math.sin(5 * a),
+      a,
+    );
+  }
+  for (let j = 0; j < 180; j++) {
+    const x = (j % 2 ? 1 : -1) * (5.85 + 1.28 * (1 + Math.cos(j * 7))),
+      z = j * 0.91 - 20;
+    if (
+      nearCross({ z }, 6) ||
+      Math.abs(z - 144) < 6 ||
+      Math.hypot(x, z - 96) < 15 ||
+      roadAt(x, z) ||
+      (x > 0 && z > 19 && z < 43)
+    )
+      continue;
+    plant(x, z, -0.03, 0.41 + 0.27 * Math.cos(j * 3.2), j);
+  }
+  for (const { g, m, items } of batches.values()) {
+    const batch = new T.InstancedMesh(g, m, items.length);
+    batch.userData.wind = items;
+    batch.userData.windKind =
+      g === grassGeo
+        ? "grass"
+        : g === trunkGeo
+          ? "trunk"
+          : g === crownGeo
+            ? "crown"
+            : "leaf";
+    items.forEach((a, i) => batch.setMatrixAt(i, a));
+    batch.castShadow = items.length < 500;
+    batch.receiveShadow = true;
+    scene.add(batch);
+  }
+  const windBatches = scene.children.filter(
+    (o) => o.userData.wind && o.userData.windKind !== "trunk",
+  );
+  for (let i = 0; i < 12; i++) {
+    const x = (i % 2 ? 1 : -1) * (82 + rnd() * 12),
+      z = i * 15 - 10;
+    mesh(new T.IcosahedronGeometry(1, 0), M("#879b79"), x, -1, z).scale.set(
+      16 + rnd() * 8,
+      7 + rnd() * 7,
+      14 + rnd() * 10,
+    );
+  }
+  // Original stylised landmark districts, built to read as silhouettes from the fixed camera.
+  const glowTex = (() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 128;
+    const q = c.getContext("2d"),
+      g = q.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, "rgba(255,255,255,.85)");
+    g.addColorStop(0.22, "rgba(255,255,255,.30)");
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    q.fillStyle = g;
+    q.fillRect(0, 0, 128, 128);
+    return new T.CanvasTexture(c);
+  })();
+  const glowMat = M("#58e7ce", {
+      emissive: "#40e2cf",
+      emissiveIntensity: 1.8,
+      roughness: 0.45,
+    }),
+    warmLamp = M("#ffcf80", { emissive: "#ffb055", emissiveIntensity: 1.6 });
+  const darkTrim = M("#2e3b49"),
+    copper = M("#bf7760"),
+    panelM = M("#29445a"),
+    paving = M("#cf9c83"),
+    waterEdge = M("#b7a98d");
+  function glow(x, y, z, color, size, parent = scene) {
+    const a = new T.Sprite(
+      new T.SpriteMaterial({
+        map: glowTex,
+        color,
+        transparent: true,
+        opacity: 0.43,
+        depthWrite: false,
+        blending: T.AdditiveBlending,
+      }),
+    );
+    a.position.set(x, y, z);
+    a.scale.set(size, size, 1);
+    parent.add(a);
+    return a;
+  }
+  function lightBar(g, x, y, z, w = 0.9, h = 0.12) {
+    box(w, h, 0.1, glowMat, x, y, z, g, false);
+    glow(x, y, z - 0.08, "#49efc5", w * 2.0, g);
+  }
+  function landmark(d, i) {
+    const p = pos(d, -9.7),
+      g = groupAt(p.x, p.z);
+    g.rotation.y = Math.PI * 0.13;
+    box(8.2, 0.22, 7.3, paving, 0, 0.09, 0, g);
+    box(7.6, 0.08, 6.9, mat.path, 0, 0.24, 0, g);
+    const title = stops[i].title;
+    if (i === 0) {
+      // observatory: dome, rotating armillary and laboratory windows
+      box(5.5, 2.65, 4.6, houseM[0], 0, 1.52, 0, g);
+      box(5.7, 0.2, 4.8, darkTrim, 0, 2.9, 0, g);
+      const dome = mesh(
+        new T.SphereGeometry(1.65, 16, 9, 0, Math.PI * 2, 0, Math.PI / 2),
+        mat.silver,
+        0,
+        3.0,
+        0,
+        g,
+      );
+      box(0.18, 1.6, 0.22, darkTrim, 0.1, 3.65, -1.2, g);
+      for (let j = 0; j < 4; j++)
+        lightBar(g, -1.75 + j * 1.15, 1.75, -2.35, 0.73, 0.78);
+      cyl(0.45, 0.6, 1.2, darkTrim, 2.85, 0.75, -2.7, g, 8);
+      const orbit = mesh(
+        new T.TorusGeometry(0.63, 0.035, 6, 24),
+        glowMat,
+        2.85,
+        1.76,
+        -2.7,
+        g,
+        false,
+      );
+      orbit.rotation.y = 0.6;
+      orbit.rotation.x = 0.55;
+    } else if (i === 1) {
+      // maintenance workshop
+      box(5.9, 2.6, 4.8, houseM[1], 0, 1.52, 0, g);
+      box(6.3, 0.28, 5.2, darkTrim, 0, 2.98, 0, g);
+      for (let j = 0; j < 8; j++)
+        box(3.6, 0.19, 0.11, roofM[0], 0, 0.5 + j * 0.23, -2.46, g);
+      box(0.16, 2, 0.16, copper, -2.05, 1.4, -2.48, g);
+      box(0.16, 2, 0.16, copper, 2.05, 1.4, -2.48, g);
+      box(0.7, 0.72, 0.7, mat.yellow, 2.8, 0.54, -2.7, g);
+      lightBar(g, 0, 2.6, -2.49, 3.5);
+    } else if (i === 2) {
+      // academy: two storeys with recessed luminous glazing
+      box(6.6, 3.65, 4.6, houseM[1], 0, 2.02, 0, g);
+      box(6.9, 0.25, 4.9, darkTrim, 0, 3.94, 0, g);
+      for (let floor = 0; floor < 2; floor++)
+        for (let j = 0; j < 5; j++) {
+          box(
+            0.88,
+            1.0,
+            0.16,
+            darkTrim,
+            -2.35 + j * 1.17,
+            1.25 + floor * 1.65,
+            -2.34,
+            g,
+          );
+          lightBar(g, -2.35 + j * 1.17, 1.25 + floor * 1.65, -2.44, 0.67, 0.73);
+        }
+      box(2.5, 0.17, 1.3, copper, 0, 2.08, -2.9, g);
+    } else if (i === 3) {
+      // driving school training kiosk, cones and practice markings
+      box(4.7, 2.15, 3.1, darkTrim, 0, 1.33, 0.25, g);
+      box(5.1, 0.25, 3.5, mat.yellow, 0, 2.57, 0.25, g);
+      for (let j = 0; j < 3; j++)
+        lightBar(g, -1.4 + j * 1.4, 1.45, -1.35, 0.95, 0.69);
+      for (let j = 0; j < 5; j++) {
+        const x = -3 + j * 1.5,
+          z = -2.55;
+        cyl(0.04, 0.22, 0.55, copper, x, 0.52, z, g, 8);
+        cyl(0.13, 0.16, 0.13, mat.white, x, 0.55, z, g, 8);
+        box(0.48, 0.07, 0.48, darkTrim, x, 0.29, z, g);
+      }
+    } else if (i === 4) {
+      // SafeInNZ digital studio, lit vertical fins and luminous circuit floor
+      box(5.7, 3.6, 4.6, darkTrim, 0, 2.02, 0, g);
+      box(6.0, 0.22, 4.9, panelM, 0, 3.94, 0, g);
+      for (let j = 0; j < 7; j++) {
+        box(0.08, 3.1, 0.2, glowMat, -2.6 + j * 0.86, 2.02, -2.41, g, false);
+        box(0.42, 2.5, 0.11, mat.glass, -2.6 + j * 0.86 + 0.26, 2.0, -2.36, g);
+      }
+      lightBar(g, 0, 3.7, -2.48, 5.4, 0.16);
+      for (let j = 0; j < 4; j++)
+        box(0.7, 0.045, 0.045, glowMat, -1.25 + j * 0.85, 0.3, -3.1, g, false);
+      glow(0, 2.2, -2.65, "#43edd3", 5, g);
+    } else {
+      // lookout pavilion and contact terminal
+      for (const x of [-2.65, 2.65])
+        for (const z of [-1.65, 1.65])
+          box(0.24, 2.65, 0.24, darkTrim, x, 1.55, z, g);
+      box(6.3, 0.35, 4.2, roofM[0], 0, 3.02, 0, g);
+      box(3.7, 0.4, 0.65, copper, 0, 0.64, 0.9, g);
+      box(3.7, 0.18, 0.65, mat.silver, 0, 0.94, 0.9, g);
+      box(0.75, 1.7, 0.35, darkTrim, 0, 1.1, -1, g);
+      lightBar(g, 0, 1.5, -1.2, 0.5, 0.55);
+    }
+    const y = i === 2 || i === 4 ? 4.3 : i === 0 ? 3.2 : 3.25;
+    const plaque = mesh(
+      new T.PlaneGeometry(3.6, 0.68),
+      label(title, "0" + (i + 1) + "  /  DISCOVER", "#263a40", "#abffe5"),
+      0,
+      y,
+      -2.78,
+      g,
+      false,
+    );
+    plaque.rotation.y = Math.PI;
+    return g;
+  }
+  for (let i = 0; i < stops.length; i++) {
+    if (i === 3) {
+      const g = landmark(stops[i].d, i);
+      g.position.set(-17, 0, 82);
+      buildingBounds.push({ x: -17, z: 82, w: 3.3, d: 2.5 });
+    } else if (i === 5) {
+      /* final house replaces contact pavilion */
+    } else {
+      const g = landmark(stops[i].d, i);
+      if (i === 2) g.position.set(-12, 0, 70);
+      buildingBounds.push({ x: g.position.x, z: g.position.z, w: 3.8, d: 2.9 });
+    }
+  }
+  const halos = [];
+  for (const s of stops) {
+    const p = pos(s.d, -4.7);
+    const disk = mesh(
+      new T.RingGeometry(0.77, 0.86, 36),
+      glowMat,
+      p.x,
+      0.13,
+      p.z,
+      scene,
+      false,
+    );
+    disk.rotation.x = -Math.PI / 2;
+    halos.push(glow(p.x, 0.8, p.z, "#62fbe3", 2.7));
+  }
+  // Curved coastal pond with moving highlights. Stays outside the drivable ribbon.
+  const waterX = -23,
+    waterZ = 127,
+    pond = new T.Shape();
+  for (let j = 0; j <= 48; j++) {
+    const a = (j / 48) * Math.PI * 2,
+      r = 1 + 0.07 * Math.sin(a * 3) + 0.035 * Math.cos(a * 7);
+    const x = Math.cos(a) * 9 * r,
+      y = Math.sin(a) * 13 * r;
+    j ? pond.lineTo(x, y) : pond.moveTo(x, y);
+  }
+  pond.closePath();
+  const bank = mesh(
+    new T.ShapeGeometry(pond, 48),
+    waterEdge,
+    waterX,
+    0.022,
+    waterZ,
+    scene,
+    false,
+  );
+  bank.rotation.x = -Math.PI / 2;
+  bank.scale.set(1.06, 1.06, 1);
+  const waterUniforms = { time: { value: 0 } };
+  const waterMat = new T.ShaderMaterial({
+    uniforms: waterUniforms,
+    vertexShader:
+      "varying vec2 p; void main(){p=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+    fragmentShader: pondShader,
+    side: T.DoubleSide,
+  });
+  const water = mesh(
+    new T.ShapeGeometry(pond, 48),
+    waterMat,
+    waterX,
+    0.031,
+    waterZ,
+    scene,
+    false,
+  );
+  water.rotation.x = -Math.PI / 2;
+  water.receiveShadow = false;
+  // Dust / fireflies in the sunlit air, subtle rather than obscuring the road.
+  const particleGeo = new T.BufferGeometry(),
+    particleCount = mobile ? 48 : 110,
+    particleArray = new Float32Array(particleCount * 3);
+  for (let i = 0; i < particleCount; i++) {
+    particleArray[i * 3] = (rnd() - 0.5) * 28;
+    particleArray[i * 3 + 1] = 0.5 + rnd() * 4;
+    particleArray[i * 3 + 2] = (rnd() - 0.5) * 33;
+  }
+  particleGeo.setAttribute("position", new T.BufferAttribute(particleArray, 3));
+  const particles = new T.Points(
+    particleGeo,
+    new T.PointsMaterial({
+      color: "#ffdfa9",
+      size: 0.105,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+    }),
+  );
+  scene.add(particles);
+  // Compact hatchback shell made from lofted cross sections, with independent wheel geometry.
+  function makeCar(color, player = false) {
+    const g = new T.Group();
+    const body = player
+      ? mat.silver
+      : M(color, { metalness: 0.2, roughness: 0.4 });
+    const verts = [],
+      inds = [];
+    const rings = [
+      [-1.25, 0.25, 0.55, 0.64],
+      [-0.98, 0.22, 0.68, 0.76],
+      [0.7, 0.23, 0.69, 0.71],
+      [1.18, 0.26, 0.58, 0.58],
+    ];
+    for (const [z, b, w, top] of rings) {
+      verts.push(-w, b, z, w, b, z, w * 0.94, top, z, -w * 0.94, top, z);
+    }
+    for (let k = 0; k < 3; k++)
+      for (let a = 0; a < 4; a++) {
+        let b = (a + 1) % 4,
+          i = k * 4;
+        inds.push(i + a, i + b, i + 4 + b, i + a, i + 4 + b, i + 4 + a);
+      }
+    inds.push(0, 3, 2, 0, 2, 1, 12, 13, 14, 12, 14, 15);
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(verts, 3));
+    geo.setIndex(inds);
+    geo.computeVertexNormals();
+    body.side = T.DoubleSide;
+    mesh(geo, body, 0, 0, 0, g);
+    function panel(points, m) {
+      const a = new T.BufferGeometry();
+      a.setAttribute(
+        "position",
+        new T.Float32BufferAttribute(points.flat(), 3),
+      );
+      a.setIndex([0, 1, 2, 0, 2, 3]);
+      a.computeVertexNormals();
+      m.side = T.DoubleSide;
+      mesh(a, m, 0, 0, 0, g);
+    }
+    const A = [-0.6, 0.74, -1.11],
+      B = [0.6, 0.74, -1.11],
+      C = [0.53, 1.18, -0.87],
+      D = [-0.53, 1.18, -0.87],
+      E = [-0.47, 1.18, 0.36],
+      F = [0.47, 1.18, 0.36],
+      G = [0.55, 0.71, 0.83],
+      H = [-0.55, 0.71, 0.83];
+    panel([A, B, C, D], mat.glass);
+    panel([E, F, G, H], mat.glass);
+    panel([D, C, F, E], body);
+    panel([A, D, E, H], mat.glass);
+    panel([B, G, F, C], mat.glass);
+    for (const x of [-0.57, 0.57]) {
+      box(0.045, 0.38, 0.08, body, x, 0.93, -0.08, g);
+      box(0.18, 0.11, 0.16, body, x * 1.25, 0.79, 0.54, g);
+    }
+    const wheels = [];
+    for (const x of [-0.69, 0.69])
+      for (const z of [-0.78, 0.78]) {
+        const pivot = new T.Group();
+        pivot.position.set(x, 0.31, z);
+        g.add(pivot);
+        const roll = new T.Group();
+        pivot.add(roll);
+        let w = cyl(0.3, 0.3, 0.23, mat.rubber, 0, 0, 0, roll, 20);
+        w.rotation.z = Math.PI / 2;
+        let hub = cyl(0.18, 0.18, 0.245, mat.silver, 0, 0, 0, roll, 16);
+        hub.rotation.z = Math.PI / 2;
+        for (let j = 0; j < 5; j++) {
+          const a = (j * 2 * Math.PI) / 5;
+          const spoke = box(
+            0.035,
+            0.16,
+            0.035,
+            darkTrim,
+            Math.sign(x) * 0.13,
+            Math.cos(a) * 0.075,
+            Math.sin(a) * 0.075,
+            roll,
+            false,
+          );
+          spoke.rotation.x = a;
+        }
+        wheels.push({ pivot, roll, front: z > 0 });
+      }
+    box(1.16, 0.16, 0.18, mat.dark, 0, 0.32, -1.22, g);
+    box(1.1, 0.14, 0.14, mat.dark, 0, 0.35, 1.18, g);
+    const brakeMat = M("#b5322d", {
+      emissive: "#d63e2d",
+      emissiveIntensity: 0.25,
+    });
+    for (const x of [-0.44, 0.44]) {
+      box(0.32, 0.13, 0.055, brakeMat, x, 0.55, -1.25, g);
+      box(0.32, 0.13, 0.07, warmLamp, x, 0.52, 1.18, g);
+      box(0.32, 0.075, 0.1, darkTrim, x, 0.37, 1.21, g);
+    }
+    box(0.4, 0.12, 0.055, mat.white, 0, 0.4, -1.32, g);
+    box(0.64, 0.16, 0.08, darkTrim, 0, 0.48, 1.22, g);
+    for (let j = 0; j < 5; j++)
+      box(0.58, 0.018, 0.085, mat.silver, 0, 0.42 + j * 0.025, 1.23, g, false);
+    for (const x of [-0.68, 0.68]) {
+      box(0.025, 0.085, 0.19, darkTrim, x, 0.74, 0.08, g);
+      box(0.03, 0.055, 0.16, mat.yellow, x, 0.48, -0.2, g);
+    }
+    if (player) {
+      box(0.91, 0.24, 0.42, mat.yellow, 0, 1.29, -0.02, g);
+      mesh(
+        new T.PlaneGeometry(0.89, 0.225),
+        label("SINE", "", "#f0cc53", "#263e32"),
+        0,
+        1.29,
+        -0.235,
+        g,
+        false,
+      ).rotation.y = Math.PI;
+    }
+    if (player) swift({ T, box, mesh, mat, g, label, M });
+    const blink = [1, -1].map((side) => {
+      const m = M("#a15a27", { emissive: "#ffae25", emissiveIntensity: 0 });
+      for (const end of [-1, 1])
+        box(0.15, 0.09, 0.09, m, side * 0.56, 0.67, end * 1.22, g);
+      return m;
+    });
+    const reverseLamp = M("#ded9cb", {
+      emissive: "#fff7cd",
+      emissiveIntensity: 0,
+    });
+    box(0.32, 0.07, 0.05, reverseLamp, 0, 0.57, -1.32, g);
+    scene.add(g);
+    return { g, wheels, brakeMat, blink, reverseLamp };
+  }
+  // Instance repeated static building/fence parts with identical geometry/material.
+  scene.updateMatrixWorld(true);
+  const staticGroups = new Map();
+  scene.traverse((o) => {
+    if (
+      !o.isMesh ||
+      o.isInstancedMesh ||
+      !o.geometry ||
+      !o.material ||
+      o.material.map ||
+      signalLights.flat().includes(o.material) ||
+      beacons.includes(o) ||
+      flags.includes(o)
+    )
+      return;
+    const key = o.geometry.uuid + "|" + o.material.uuid + "|" + o.castShadow;
+    if (!staticGroups.has(key)) staticGroups.set(key, []);
+    staticGroups.get(key).push(o);
+  });
+  for (const objects of staticGroups.values()) {
+    if (objects.length < 4) continue;
+    const first = objects[0],
+      batch = new T.InstancedMesh(
+        first.geometry,
+        first.material,
+        objects.length,
+      );
+    batch.castShadow = first.castShadow;
+    batch.receiveShadow = true;
+    objects.forEach((o, i) => {
+      batch.setMatrixAt(i, o.matrixWorld);
+      o.removeFromParent();
+    });
+    scene.add(batch);
+  }
+
+  // Free steering and a separate, walkable interior.
+  const player = makeCar("#bccac8", true);
+  player.g.scale.setScalar(1.1);
+  const under = new T.Mesh(
+    new T.PlaneGeometry(2.65, 4.15),
+    new T.MeshBasicMaterial({
+      map: glowTex,
+      color: "#100e23",
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    }),
+  );
+  under.rotation.x = -Math.PI / 2;
+  scene.add(under);
+  const obstacles = [
+    ...buildingBounds,
+    ...[-4.7, 4.7].map((x) => ({ x, z: -8, w: 0.25, d: 0.25 })),
+  ];
+  function garageHouse() {
+    const g = groupAt(0, 166.1);
+    const wall = M("#e3c5aa"),
+      trim = M("#415b61");
+    box(8, 0.18, 8, mat.path, 0, 0.08, 0, g);
+    box(0.26, 2.65, 7.9, wall, -3.82, 1.4, 0, g);
+    box(0.26, 2.65, 7.9, wall, 3.82, 1.4, 0, g);
+    box(7.9, 2.65, 0.25, wall, 0, 1.4, 3.9, g);
+    box(7.9, 0.52, 0.25, wall, 0, 2.63, -3.9, g);
+    box(0.85, 2.4, 0.25, wall, -3.4, 1.29, -3.9, g);
+    box(0.85, 2.4, 0.25, wall, 3.4, 1.29, -3.9, g);
+    gable(g, 8, 8, 2.87, 1.7, roofM[0]);
+    for (const x of [-2.9, 2.9]) box(0.14, 2.4, 0.19, trim, x, 1.3, -3.95, g);
+    box(6, 0.2, 0.28, trim, 0, 2.45, -3.97, g);
+    for (let j = 0; j < 8; j++)
+      box(5.5, 0.03, 0.1, mat.white, 0, 0.21, -3.1 + j * 0.33, g, false);
+    box(2.0, 0.03, 4.2, mat.dark, 0, 0.21, 0.2, g, false);
+    for (let x of [-1.3, 1.3])
+      box(0.08, 0.035, 4.4, glowMat, x, 0.25, 0.2, g, false);
+    let t = mesh(
+      new T.PlaneGeometry(5.1, 0.65),
+      label("HENRY LIU", "HOME / PARK HERE", "#263a40", "#b6ffe3"),
+      0,
+      2.94,
+      -4.03,
+      g,
+      false,
+    );
+    t.rotation.y = Math.PI;
+    const h = building(-8.1, 167.4, 2, true);
+    h.rotation.y = 0;
+    for (let j = 0; j < 4; j++)
+      box(0.55, 0.045, 0.8, mat.path, -4.8 - j * 0.5, 0.12, 162.3);
+    for (let j = 0; j < 4; j++) {
+      let z = 162.5 + j * 1.55;
+      box(0.27, 0.48, 0.27, mat.dark, 4.7, 0.25, z);
+      box(0.28, 0.17, 0.28, warmLamp, 4.7, 0.55, z);
+      glow(4.7, 0.56, z, "#ffd19b", 1.4);
+    }
+    obstacles.push({ x: -8.1, z: 167.4, w: 3.5, d: 2.9 });
+  }
+  garageHouse();
+  // Traffic chooses a real roundabout entrance and exit. Positive circulation is clockwise in world coordinates.
+  const trafficColors = ["#bf805d", "#819ba3", "#dbb77b", "#c3b7bc"];
+  function trafficRoute(entry, exit, laneRadius) {
+    if (exit === 3) laneRadius = 7.35;
+    const a = -Math.PI / 2 + (entry * Math.PI) / 2,
+      b = a + (exit * Math.PI) / 2;
+    const pts = [];
+    const radial = (angle, r, l = 0) =>
+      V(
+        Math.cos(angle) * r - Math.sin(angle) * l,
+        96 + Math.sin(angle) * r + Math.cos(angle) * l,
+      );
+    pts.push(
+      radial(a, 35, 1.75),
+      radial(a, 21, 1.75),
+      radial(a, 14.2, 1.75),
+      radial(a + 0.19, laneRadius),
+    );
+    for (let q = a + 0.27; q < b - 0.26; q += 0.13)
+      pts.push(radial(q, laneRadius));
+    pts.push(
+      radial(b - 0.19, laneRadius),
+      radial(b, 14.2, -1.75),
+      radial(b, 21, -1.75),
+      radial(b, 35, -1.75),
+    );
+    const c = new T.CatmullRomCurve3(pts, false, "centripetal");
+    c.arcLengthDivisions = 300;
+    return c;
+  }
+  const traffic = trafficColors.map((c, i) => ({
+    ...makeCar(c),
+    path: trafficRoute(i, (i % 3) + 1, 10.7),
+    d: i * 10,
+    s: 4.7 + i * 0.32,
+    entry: i,
+    exit: (i % 3) + 1,
+  }));
+
+  function indicators(car, side) {
+    car.blink.forEach(
+      (m, i) =>
+        (m.emissiveIntensity =
+          side === (i ? -1 : 1) && elapsed % 0.8 < 0.4 ? 3 : 0),
+    );
+  }
+  function place(v) {
+    const u = v.d / v.path.getLength(),
+      p = v.path.getPointAt(u),
+      t = v.path.getTangentAt(u);
+    v.g.position.set(p.x, 0.14, p.z);
+    v.g.rotation.y = Math.atan2(t.x, t.z);
+  }
+  traffic.forEach(place);
+  const radius = (p) => Math.hypot(p.x, p.z - 96);
+  function advanceTraffic(v, dt) {
+    const len = v.path.getLength(),
+      p = v.g.position,
+      r = radius(p);
+    const approachRing = v.d < 22 && r < 18;
+    const other = traffic.filter((o) => o !== v);
+    const yieldRing =
+      approachRing &&
+      (other.some(
+        (o) => radius(o.g.position) < 14.2 && o.g.position.distanceTo(p) < 15,
+      ) ||
+        (Math.hypot(px, pz - 96) < 14.5 &&
+          Math.hypot(px - p.x, pz - p.z) < 16) ||
+        (auto && v.entry !== 0 && pz > 69 && pz < 108));
+    const crowded = other.some((o) =>
+      [1, 2, 3, 4].some(
+        (k) =>
+          v.path
+            .getPointAt(Math.min(1, (v.d + k) / len))
+            .distanceTo(o.g.position) < 2.1,
+      ),
+    );
+    const ahead = v.path.getPointAt(Math.min(1, (v.d + 3) / len));
+    const stop =
+      crowded ||
+      yieldRing ||
+      (!inside && Math.hypot(ahead.x - px, ahead.z - pz) < 2.8 && r > 14);
+    v.speed = stop ? 0 : v.s;
+    v.brakeMat.emissiveIntensity = stop ? 2.7 : 0.2;
+    indicators(
+      v,
+      v.d < 10 || len - v.d < 18
+        ? 0
+        : len - v.d < 30 || v.exit === 1
+          ? 1
+          : v.exit === 3
+            ? -1
+            : 0,
+    );
+    v.d += v.speed * dt;
+    if (v.d >= len) {
+      const entry = auto && v.entry === 3 ? 1 : (v.entry + 1) % 4,
+        exit = 1 + (v.exit % 3),
+        path = trafficRoute(entry, exit, 10.7),
+        spawn = path.getPointAt(0);
+      if (
+        other.some((o) => o.g.position.distanceTo(spawn) < 5) ||
+        Math.hypot(px - spawn.x, pz - spawn.z) < 6
+      ) {
+        v.d = len;
+        return;
+      }
+      Object.assign(v, { entry, exit, path, d: 0 });
+    }
+    place(v);
+  }
+  const tour = trafficRoute(0, 2, 10.7).getSpacedPoints(240);
+  function guide(x, z) {
+    if (z < 68 || z > 120) return V(z > 149 ? 0 : 1.68, Math.min(165, z + 5));
+    let best = Infinity,
+      j = 0;
+    tour.forEach((p, i) => {
+      const d = (x - p.x) ** 2 + (z - p.z) ** 2;
+      if (d < best) {
+        best = d;
+        j = i;
+      }
+    });
+    return tour[Math.min(240, j + 12)];
+  }
+
+  // Indoor scene (cutaway house): visitor can walk through four distinct portfolio stations.
+  const room = new T.Scene();
+  room.background = new T.Color("#334652");
+  room.add(new T.HemisphereLight("#fff0d4", "#718e91", 2.05));
+  const roomSun = new T.DirectionalLight("#ffc28b", 2.6);
+  roomSun.position.set(-10, 17, -12);
+  roomSun.castShadow = true;
+  roomSun.shadow.mapSize.set(mobile ? 512 : 1024, mobile ? 512 : 1024);
+  Object.assign(roomSun.shadow.camera, {
+    left: -10,
+    right: 10,
+    top: 10,
+    bottom: -10,
+    near: 0.5,
+    far: 45,
+  });
+  room.add(roomSun, roomSun.target);
+  const roomFloor = M("#ccab86"),
+    roomWall = M("#e6cfb2"),
+    roomTrim = M("#3c5960"),
+    rug = M("#567e79");
+  const rb = (w, h, d, m, x, y, z) => box(w, h, d, m, x, y, z, room);
+  rb(14, 0.24, 12, roomFloor, 0, -0.1, 0);
+  for (let z = -5.7; z < 6; z += 0.58)
+    rb(13.9, 0.012, 0.018, mat.trunk, 0, 0.028, z);
+  rb(14, 3.1, 0.18, roomWall, 0, 1.55, 6);
+  rb(0.18, 3.1, 12, roomWall, -7, 1.55, 0);
+  rb(14, 0.18, 0.19, roomTrim, 0, 3.12, 6);
+  rb(0.18, 0.18, 12, roomTrim, -7, 3.12, 0);
+  rb(6.3, 0.04, 4.1, rug, -3.3, 0.06, 2.6);
+  rb(6.3, 0.04, 4.1, M("#9e776b"), 3.25, 0.06, 2.6);
+  rb(6.3, 0.04, 4.1, M("#a4a875"), -3.3, 0.06, -3.0);
+  rb(6.3, 0.04, 4.1, M("#728b9b"), 3.25, 0.06, -3.0);
+  const roomStops = [
+    {
+      x: -3.4,
+      z: 3.7,
+      title: "Research desk",
+      name: "Education & research",
+      metric: "MSc Physics · 2023",
+      copy: "Machine learning, computational materials science, SCI publication and master’s thesis.",
+      href: "#research",
+    },
+    {
+      x: 3.6,
+      z: 3.5,
+      title: "Project studio",
+      name: "Digital products & business",
+      metric: "396 registered accounts",
+      copy: "Explore the SafeInNZ and CuS Academy learning platforms and the Tangent Centre business system.",
+      href: "#work",
+    },
+    {
+      x: -3.5,
+      z: -2.8,
+      title: "Career archive",
+      name: "Professional experience",
+      metric: "Auckland · New Zealand",
+      copy: "Digital growth, education, technical services and commercial operations.",
+      href: "#experience",
+    },
+    {
+      x: 3.5,
+      z: -2.8,
+      title: "Contact lounge",
+      name: "Let’s talk.",
+      metric: "Open to full-time roles",
+      copy: "Contact Henry to discuss business operations, digital growth and applied AI.",
+      href: "#contact",
+    },
+  ];
+  const roomSolids = [];
+  function furniture(x, z, w, d, h, c) {
+    rb(w, h, d, c, x, h / 2, z);
+    roomSolids.push({ x, z, w: w / 2 + 0.23, d: d / 2 + 0.23 });
+  }
+  furniture(-4.3, 4.8, 3.1, 1.0, 0.83, mat.trunk);
+  rb(1.2, 0.65, 0.12, roomTrim, -4.5, 1.22, 4.92);
+  rb(1.02, 0.49, 0.04, glowMat, -4.5, 1.25, 4.84);
+  rb(0.19, 0.27, 0.22, mat.silver, -4.5, 0.95, 4.92);
+  for (let j = 0; j < 6; j++)
+    rb(0.14, 0.34, 0.3, j % 2 ? mat.cream : copper, -5.65 + j * 0.15, 1.0, 4.6);
+  furniture(4.5, 4.8, 3.2, 1.0, 0.83, mat.trunk);
+  for (const x of [3.6, 5.0]) {
+    rb(1.15, 0.7, 0.12, roomTrim, x, 1.28, 4.89);
+    rb(0.99, 0.52, 0.04, glowMat, x, 1.28, 4.81);
+  }
+  furniture(-5.5, -3.1, 1.15, 3.1, 2.2, mat.trunk);
+  for (let j = 0; j < 3; j++)
+    for (let i = 0; i < 7; i++)
+      rb(
+        0.35,
+        0.35,
+        0.17,
+        i % 3 === 0 ? mat.cream : i % 3 === 1 ? copper : mat.green,
+        -4.91,
+        0.47 + j * 0.65,
+        -4.35 + i * 0.36,
+      );
+  furniture(5.4, -3.0, 1.2, 2.9, 0.67, rug);
+  rb(0.22, 0.68, 2.9, roomTrim, 5.93, 0.93, -3.0);
+  furniture(3.9, -3.0, 0.9, 1.25, 0.43, mat.trunk);
+  for (const x of [-5.9, 0, 5.8]) {
+    rb(0.35, 0.36, 0.35, mat.cream, x, 0.2, 5.2);
+    mesh(new T.IcosahedronGeometry(0.56, 1), mat.green, x, 0.84, 5.2, room);
+  }
+  for (const r of roomStops) {
+    const o = mesh(
+      new T.RingGeometry(0.55, 0.68, 32),
+      glowMat,
+      r.x,
+      0.09,
+      r.z,
+      room,
+      false,
+    );
+    o.rotation.x = -Math.PI / 2;
+    glow(r.x, 0.28, r.z, "#67f7dc", 2.0, room);
+  }
+  const avatar = new T.Group();
+  room.add(avatar);
+  const shirt = M("#307974"),
+    skin = M("#e1b392"),
+    pants = M("#344654");
+  box(0.34, 0.58, 0.24, shirt, 0, 0.93, 0, avatar);
+  mesh(new T.SphereGeometry(0.19, 12, 9), skin, 0, 1.37, 0, avatar);
+  mesh(
+    new T.SphereGeometry(0.195, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.48),
+    mat.dark,
+    0,
+    1.43,
+    0,
+    avatar,
+  );
+  const legs = [],
+    arms = [];
+  for (const x of [-0.115, 0.115]) {
+    let g = new T.Group();
+    g.position.set(x, 0.65, 0);
+    avatar.add(g);
+    box(0.15, 0.5, 0.15, pants, 0, -0.25, 0, g);
+    box(0.18, 0.12, 0.26, mat.dark, 0, -0.5, 0.045, g);
+    legs.push(g);
+    let a = new T.Group();
+    a.position.set(x * 2.2, 1.13, 0);
+    avatar.add(a);
+    box(0.13, 0.43, 0.13, shirt, 0, -0.2, 0, a);
+    arms.push(a);
+  }
+  let braking = false,
+    pitch = 0,
+    rollBody = 0;
+  let wheelAngle = 0,
+    signal = 0,
+    stalled = 0,
+    roundEntry = false,
+    merging = false,
+    clock = 0;
+  let px = 1.68,
+    pz = -13,
+    yaw = 0,
+    dist = 12,
+    vel = 0,
+    steer = 0,
+    auto = false,
+    paused = false,
+    inside = false,
+    garageReady = false,
+    roomX = 0,
+    roomZ = -4.9,
+    roomYaw = 0,
+    roomTarget = -1,
+    roomSeen = new Set(),
+    visited = new Set(),
+    awards = new Set(),
+    contacts = 0,
+    impact = 0,
+    cooldown = 0,
+    elapsed = 0,
+    feedback = 0,
+    keys = new Set(),
+    held = new Set(),
+    opened = -1,
+    visible = true,
+    raf = 0,
+    last = 0,
+    cardTime = 0,
+    green = false,
+    wait = 0;
+  const clamp = T.MathUtils.clamp,
+    lerp = T.MathUtils.lerp,
+    card = $("drive-card"),
+    autoBtn = $("drive-auto"),
+    hostRect = () => host.getBoundingClientRect();
+  const challenges = [
+    { id: "merge", z: 39, limit: 35, label: "MERGE / KEEP LEFT" },
+    { id: "signal", z: 56, limit: 25, label: "SIGNALS / WAIT FOR GREEN" },
+    {
+      id: "roundabout",
+      z: 96,
+      limit: 30,
+      label: "ROUNDABOUT / CHOOSE AN EXIT",
+    },
+  ];
+  const labelLayer = document.createElement("div");
+  labelLayer.className = "world-labels";
+  host.append(labelLayer);
+  function uiLabel(t) {
+    const el = document.createElement("button");
+    el.className = "world-label";
+    el.type = "button";
+    el.textContent = t;
+    labelLayer.append(el);
+    return el;
+  }
+  const labels = stops.map((o, i) => {
+    const el = uiLabel("0" + (i + 1) + "  " + o.title);
+    el.onclick = () => show(i, true);
+    return el;
+  });
+  const roomLabels = roomStops.map((o, i) => {
+    const el = uiLabel(o.title);
+    el.onclick = () => showRoom(i, true);
+    return el;
+  });
+  const garageLabel = uiLabel("HOME / GARAGE");
+  garageLabel.onclick = () => {
+    if (garageReady) enterHouse();
+    else msg("Drive into the garage and stop to enter.");
+  };
+  const enterBtn = document.createElement("button");
+  enterBtn.id = "drive-enter";
+  enterBtn.type = "button";
+  enterBtn.textContent = "Enter house ↗";
+  enterBtn.hidden = true;
+  host.querySelector(".toplinks").append(enterBtn);
+  enterBtn.onclick = () => (inside ? leaveHouse() : enterHouse());
+  function msg(t) {
+    $("drive-feedback").textContent = t;
+    $("drive-feedback").hidden = false;
+    feedback = 3;
+  }
+  function award(id) {
+    if (!awards.has(id)) {
+      awards.add(id);
+      msg("✓ Safe " + id + " · challenge complete");
+    }
+  }
+  function autoSet(v) {
+    if (v && !inside) {
+      const p = guide(px, pz);
+      if (
+        Math.abs(px - p.x) > 5 ||
+        pz < -21 ||
+        pz > 164 ||
+        Math.abs(angleDelta(Math.atan2(p.x - px, p.z - pz), yaw)) > 1.3
+      ) {
+        px = 1.68;
+        pz = -13;
+        yaw = vel = steer = 0;
+        cameraInit = false;
+        garageReady = false;
+        enterBtn.hidden = true;
+        msg("Tour starts at the gate · discoveries kept");
+      }
+    }
+    if (!v && auto) signal = 0;
+    auto = v;
+    autoBtn.textContent = v ? "Pause tour" : inside ? "Walk tour" : "Auto tour";
+    autoBtn.setAttribute("aria-pressed", String(v));
+    if (v) paused = false;
+  }
+  function fill(o, tag, manual) {
+    $("drive-tag").textContent = tag;
+    $("drive-title").textContent = o.name;
+    $("drive-metric").textContent = o.metric;
+    $("drive-copy").textContent = o.copy;
+    $("drive-link").href = o.href;
+    card.hidden = false;
+    $("drive-next").textContent = manual
+      ? "Continue exploring →"
+      : "Keep exploring →";
+    cardTime = manual ? Infinity : 12;
+    if (manual) {
+      paused = true;
+      autoSet(false);
+      vel = 0;
+    }
+  }
+  function show(i, manual = false) {
+    opened = i;
+    visited.add(i);
+    fill(stops[i], "0" + (i + 1) + " / DISCOVERED", manual);
+    document
+      .querySelectorAll("#drive-stops button")
+      [i]?.classList.add("visited");
+  }
+  function showRoom(i, manual = false) {
+    opened = i;
+    roomSeen.add(i);
+    fill(roomStops[i], "HOME / " + roomStops[i].title.toUpperCase(), manual);
+    document
+      .querySelectorAll("#drive-stops button")
+      [i]?.classList.add("visited");
+  }
+  function dismiss() {
+    opened = -1;
+    paused = false;
+    card.hidden = true;
+  }
+  function renderStops() {
+    const el = $("drive-stops");
+    el.replaceChildren();
+    (inside ? roomStops : stops).forEach((o, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = i + 1 + " " + o.title;
+      if ((inside ? roomSeen : visited).has(i)) b.classList.add("visited");
+      b.onclick = () => (inside ? showRoom(i, true) : show(i, true));
+      el.append(b);
+    });
+  }
+  function enterHouse() {
+    if (!garageReady || inside) return;
+    inside = true;
+    autoSet(false);
+    vel = 0;
+    roomX = 0;
+    roomZ = -4.9;
+    roomTarget = -1;
+    dismiss();
+    renderStops();
+    enterBtn.textContent = "Exit house ↗";
+    enterBtn.hidden = false;
+    host.classList.add("inside-house");
+    $("drive-go").textContent = "↑";
+    $("drive-brake").textContent = "↓";
+    msg("Welcome home · walk to the four illuminated exhibits");
+  }
+  function leaveHouse() {
+    inside = false;
+    px = 0;
+    pz = 157.2;
+    yaw = 0;
+    vel = 0;
+    garageReady = false;
+    autoSet(false);
+    dismiss();
+    renderStops();
+    enterBtn.textContent = "Enter house ↗";
+    enterBtn.hidden = true;
+    host.classList.remove("inside-house");
+    $("drive-go").textContent = "GO ↑";
+    $("drive-brake").textContent = "Brake / R";
+  }
+  function reset() {
+    cameraInit = false;
+    if (inside) leaveHouse();
+    px = 1.68;
+    pz = -13;
+    yaw = 0;
+    vel = steer = contacts = impact = cooldown = wait = feedback = 0;
+    pitch = rollBody = clock = signal = stalled = wheelAngle = 0;
+    roundEntry = merging = green = garageReady = false;
+    enterBtn.hidden = true;
+    traffic.forEach((v, i) => {
+      v.entry = i;
+      v.exit = (i % 3) + 1;
+      v.path = trafficRoute(i, v.exit, 10.7);
+      v.d = i * 10;
+      place(v);
+    });
+    visited.clear();
+    roomSeen.clear();
+    awards.clear();
+    keys.clear();
+    held.clear();
+    autoSet(false);
+    dismiss();
+    renderStops();
+  }
+  renderStops();
+  $("drive-next").onclick = dismiss;
+  $("drive-close").onclick = dismiss;
+  $("drive-reset").onclick = reset;
+  autoBtn.onclick = () => {
+    if (paused) dismiss();
+    autoSet(!auto);
+  };
+  $("drive-link").addEventListener("click", () => {
+    document.querySelector('[data-filter="all"]')?.click();
+    document
+      .getElementById($("drive-link").hash.slice(1))
+      ?.classList.add("shown");
+  });
+  const cm = {
+    "drive-left": "left",
+    "drive-right": "right",
+    "drive-go": "go",
+    "drive-brake": "reverse",
+  };
+  Object.entries(cm).forEach(([id, k]) => {
+    const el = $(id);
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      held.add(k);
+      if (paused) dismiss();
+      autoSet(false);
+    });
+    for (const n of ["pointerup", "pointercancel", "lostpointercapture"])
+      el.addEventListener(n, () => held.delete(k));
+    el.addEventListener("click", (e) => {
+      if (e.detail !== 0) return;
+      if (k === "go") autoSet(!auto);
+      else if (k === "reverse") {
+        vel = 0;
+        autoSet(false);
+      }
+    });
+  });
+  const km = {
+    ArrowUp: "go",
+    ArrowDown: "reverse",
+    ArrowLeft: "left",
+    ArrowRight: "right",
+    w: "go",
+    s: "reverse",
+    a: "left",
+    d: "right",
+    " ": "brake",
+  };
+  function active() {
+    const r = hostRect();
+    return r.top < innerHeight - 100 && r.bottom > 100;
+  }
+  addEventListener("keydown", (e) => {
+    if (
+      !active() ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) ||
+      (e.key === " " && /BUTTON|A/.test(e.target.tagName))
+    )
+      return;
+    if (e.key === "Escape") {
+      dismiss();
+      return;
+    }
+    if (e.key.toLowerCase() === "e") {
+      if (inside) leaveHouse();
+      else enterHouse();
+      return;
+    }
+    if (e.key.toLowerCase() === "r") {
+      reset();
+      return;
+    }
+    if (!e.repeat && e.key.toLowerCase() === "q") {
+      signal = signal === 1 ? 0 : 1;
+      return;
+    }
+    if (!e.repeat && e.key.toLowerCase() === "f") {
+      signal = signal === -1 ? 0 : -1;
+      return;
+    }
+    const k = km[e.key] || km[e.key.toLowerCase()];
+    if (k) {
+      e.preventDefault();
+      keys.add(k);
+      if (paused) dismiss();
+      autoSet(false);
+    }
+  });
+  addEventListener("keyup", (e) =>
+    keys.delete(km[e.key] || km[e.key.toLowerCase()]),
+  );
+  addEventListener("blur", () => {
+    keys.clear();
+    held.clear();
+    vel = 0;
+    autoSet(false);
+  });
+  const down = (k) => keys.has(k) || held.has(k);
+  function hit(t) {
+    if (cooldown) return;
+    contacts++;
+    cooldown = 0.9;
+    impact = 0.3;
+    vel *= 0.1;
+    msg(t);
+    if (navigator.vibrate && !reduce) navigator.vibrate(30);
+  }
+  function angleDelta(a, b) {
+    return Math.atan2(Math.sin(a - b), Math.cos(a - b));
+  }
+  function locate(x, z) {
+    let best = Infinity,
+      d = 0;
+    for (let i = 0; i <= length; i += 1) {
+      const p = at(i),
+        q = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (q < best) {
+        best = q;
+        d = i;
+      }
+    }
+    return d;
+  }
+  let locTimer = 0;
+  function drive(dt) {
+    locTimer -= dt;
+    if (locTimer <= 0) {
+      dist = locate(px, pz);
+      locTimer = 0.15;
+    }
+    const near = challenges.find(
+        (c) => Math.abs(pz - c.z) < 12 && Math.abs(px) < 15,
+      ),
+      limit = near ? near.limit / 3.6 : 12;
+    let gas = down("go"),
+      reverse = down("reverse"),
+      brake = down("brake"),
+      input = (down("left") ? 1 : 0) - (down("right") ? 1 : 0);
+
+    clock += dt;
+    green = phase(clock) === 2;
+    const [gap, horizontal] = approach(px, pz);
+    const light = phase(clock, horizontal);
+    const stop = light === 0 || (light === 1 && gap > (vel * vel) / 18);
+    let waiting = false;
+    if (auto) {
+      const target = guide(px, pz),
+        delta = angleDelta(Math.atan2(target.x - px, target.z - pz), yaw);
+      input = clamp(
+        Math.atan2(
+          4.6 * Math.sin(delta),
+          Math.hypot(target.x - px, target.z - pz),
+        ) / 0.52,
+        -1,
+        1,
+      );
+      let cap = Math.min(limit, pz > 149 ? 3 : pz > 68 && pz < 119 ? 4.5 : 10);
+      const conflict =
+        pz > 71 &&
+        pz < 82 &&
+        traffic.some(
+          (v) =>
+            (radius(v.g.position) < 14.3 && v.g.position.z < 105) ||
+            (v.entry === 0 && v.d < 22 && v.g.position.z > pz),
+        );
+      if (conflict || (stop && gap >= -0.1 && gap < 25)) {
+        const distance = conflict ? 81 - pz : gap;
+        cap = Math.min(cap, Math.sqrt(15 * Math.max(0, distance - 0.25)));
+        waiting = true;
+      }
+      if (pz > 160) cap = Math.min(cap, Math.sqrt(12 * Math.max(0, 164 - pz)));
+      gas = vel < cap - 0.04;
+      brake = vel > cap + 0.04 || cap === 0;
+      signal = pz > 96 && pz < 110 ? 1 : 0;
+    }
+    const motion = integrate(
+      vel,
+      steer,
+      input,
+      gas,
+      reverse,
+      brake,
+      roadAt(px, pz),
+      dt,
+    );
+    braking = brake || (reverse && vel > 0) || (gas && vel < 0);
+    const acc = (motion.speed - vel) / Math.max(0.0001, dt);
+    pitch += (-clamp(acc, -10, 6) * 0.004 - pitch) * (1 - Math.exp(-9 * dt));
+    rollBody +=
+      (clamp((vel * motion.turn) / Math.max(0.0001, dt), -9, 9) * 0.006 -
+        rollBody) *
+      (1 - Math.exp(-8 * dt));
+    vel = motion.speed;
+    steer = motion.steer;
+    wheelAngle = motion.angle;
+    const heading = yaw + motion.turn,
+      nx = px + Math.sin(heading) * vel * dt,
+      nz = pz + Math.cos(heading) * vel * dt,
+      r = Math.hypot(nx, nz - 96);
+    const blocked = [-0.72, 0, 0.72].some((offset) => {
+      const x = nx + Math.sin(heading) * offset,
+        z = nz + Math.cos(heading) * offset;
+      return (
+        Math.hypot(x, z - 96) < inner + 0.75 ||
+        Math.abs(x) > 76 ||
+        z < -50 ||
+        z > 169 ||
+        (z > 161.2 && Math.abs(x) > 2.1 && Math.abs(x) < 4.7) ||
+        obstacles.some(
+          (o) =>
+            Math.abs(x - o.x) < o.w + 0.74 && Math.abs(z - o.z) < o.d + 0.74,
+        ) ||
+        traffic.some(
+          (v) => Math.hypot(v.g.position.x - x, v.g.position.z - z) < 1.83,
+        )
+      );
+    });
+    const [nextGap] = approach(nx, nz);
+    if (!light && gap >= 0 && gap < 1 && nextGap < 0) {
+      vel = 0;
+      if (!auto) msg("Red light · stop at the line");
+    } else if (blocked) {
+      if (Math.abs(vel) > 0.8) hit("Contact · reverse or steer clear");
+      vel = 0;
+    } else {
+      px = nx;
+      pz = nz;
+      yaw = heading;
+    }
+    if (auto && !waiting && Math.abs(vel) < 0.15 && !garageReady) {
+      stalled += dt;
+      if (stalled > 3) {
+        autoSet(false);
+        msg("Tour blocked · R to restart");
+      }
+    } else stalled = 0;
+    if (gap >= 0 && gap < 2 && stop && Math.abs(vel) < 0.3) wait += dt;
+    if (gap > 4) wait = 0;
+    if (wait > 0.1 && light === 2 && gap < 1 && nextGap < 0) {
+      award("signal");
+      wait = 0;
+    }
+    if (px > 12 && px < 35 && pz > 20 && pz < 31 && roadAt(px, pz))
+      merging = true;
+    if (px < 0 || pz > 44 || pz < 20 || !roadAt(px, pz)) merging = false;
+    if (
+      merging &&
+      pz > 39 &&
+      pz < 43 &&
+      px > 0 &&
+      px < 3.5 &&
+      vel > 0 &&
+      vel < 10
+    )
+      award("merge");
+    if (pz > 79 && pz < 82 && px > 0 && px < 3.5 && vel > 0) roundEntry = true;
+    if (roundEntry && (px < 0 || pz < 78 || pz > 112)) roundEntry = false;
+    if (
+      roundEntry &&
+      pz > 83 &&
+      pz < 109 &&
+      (r > 13.6 || r < 8.95 || vel > 8.9 || vel < 0)
+    )
+      roundEntry = false;
+    if (roundEntry && pz >= 109 && pz < 112 && px > 0 && px < 3.5 && vel > 0)
+      award("roundabout");
+
+    for (let i = 0; i < stops.length; i++) {
+      const p = at(stops[i].d);
+      if (!visited.has(i) && Math.hypot(p.x - px, p.z - pz) < 5.8) {
+        show(i);
+        msg("DISCOVERED / " + stops[i].title);
+      }
+    }
+    garageReady =
+      pz > 162.2 && pz < 168 && Math.abs(px) < 2.8 && Math.abs(vel) < 0.6;
+    enterBtn.hidden = !garageReady;
+    if (garageReady && !inside) {
+      if (!visited.has(5)) show(5);
+      if (auto) enterHouse();
+    }
+  }
+  function walk(dt) {
+    let x = (down("left") ? 1 : 0) - (down("right") ? 1 : 0),
+      z = (down("go") ? 1 : 0) - (down("reverse") ? 1 : 0);
+    if (auto) {
+      if (roomTarget < 0 || roomSeen.has(roomTarget))
+        roomTarget = roomStops.findIndex((_, i) => !roomSeen.has(i));
+      if (roomTarget < 0) {
+        autoSet(false);
+        return;
+      }
+      const r = roomStops[roomTarget];
+      x = r.x - roomX;
+      z = r.z - roomZ;
+      if (Math.hypot(x, z) < 1) {
+        showRoom(roomTarget);
+        roomTarget = -1;
+        return;
+      }
+    }
+    const n = Math.hypot(x, z);
+    if (n > 0.05) {
+      x /= n;
+      z /= n;
+      roomYaw = Math.atan2(x, z);
+      const a = clamp(roomX + x * dt * 3.8, -6.45, 6.45),
+        b = clamp(roomZ + z * dt * 3.8, -5.45, 5.45);
+      if (
+        !roomSolids.some(
+          (o) => Math.abs(a - o.x) < o.w && Math.abs(roomZ - o.z) < o.d,
+        )
+      )
+        roomX = a;
+      if (
+        !roomSolids.some(
+          (o) => Math.abs(roomX - o.x) < o.w && Math.abs(b - o.z) < o.d,
+        )
+      )
+        roomZ = b;
+      legs.forEach(
+        (g, i) => (g.rotation.x = Math.sin(elapsed * 11 + i * Math.PI) * 0.48),
+      );
+      arms.forEach(
+        (g, i) => (g.rotation.x = -Math.sin(elapsed * 11 + i * Math.PI) * 0.35),
+      );
+    } else {
+      legs.forEach((g) => (g.rotation.x = 0));
+      arms.forEach((g) => (g.rotation.x = 0));
+    }
+    for (let i = 0; i < roomStops.length; i++) {
+      const r = roomStops[i];
+      if (!roomSeen.has(i) && Math.hypot(r.x - roomX, r.z - roomZ) < 1.2) {
+        showRoom(i);
+        renderStops();
+      }
+    }
+  }
+  function update(dt) {
+    elapsed += dt;
+    cooldown = Math.max(0, cooldown - dt);
+    impact = Math.max(0, impact - dt);
+    feedback = Math.max(0, feedback - dt);
+    if (!feedback) $("drive-feedback").hidden = true;
+    if (opened >= 0 && Number.isFinite(cardTime)) {
+      cardTime -= dt;
+      if (cardTime <= 0) dismiss();
+    }
+    if (paused) return;
+    if (inside) walk(dt);
+    else {
+      traffic.forEach((v) => advanceTraffic(v, dt));
+      drive(dt);
+    }
+  }
+  const focus = new T.Vector3(),
+    desired = new T.Vector3(),
+    proj = new T.Vector3(),
+    tempMat = new T.Matrix4(),
+    windP = new T.Vector3(),
+    windQ = new T.Quaternion(),
+    windS = new T.Vector3(),
+    windRot = new T.Quaternion(),
+    windAxis = new T.Vector3(0, 0, 1);
+  let frameCount = 0,
+    wasInside = false,
+    cameraInit = false;
+  function resize() {
+    const w = host.clientWidth,
+      h = host.clientHeight;
+    renderer.setSize(w, h, false);
+    post.resize();
+    const a = w / h,
+      v = inside
+        ? w < 760
+          ? Math.max(8.7, 9.5 / a)
+          : 8.4
+        : w < 760
+          ? Math.max(9, 6.6 / a)
+          : 9.35;
+    camera.left = -v * a;
+    camera.right = v * a;
+    camera.top = v;
+    camera.bottom = -v;
+    camera.updateProjectionMatrix();
+  }
+  function projectLabel(el, x, y, z, show) {
+    if (!show) {
+      el.hidden = true;
+      return;
+    }
+    proj.set(x, y, z).project(camera);
+    const w = host.clientWidth,
+      h = host.clientHeight;
+    const xx = (proj.x * 0.5 + 0.5) * w,
+      yy = (0.5 - proj.y * 0.5) * h;
+    el.hidden =
+      proj.z > 1 || xx < 40 || xx > w - 40 || yy < 100 || yy > h - 100;
+    if (!el.hidden) {
+      el.style.left = xx + "px";
+      el.style.top = yy + "px";
+    }
+  }
+  function wind() {
+    if (reduce) return;
+    for (const batch of windBatches) {
+      const base = batch.userData.wind,
+        kind = batch.userData.windKind;
+      for (let i = 0; i < base.length; i++) {
+        base[i].decompose(windP, windQ, windS);
+        if (Math.abs(windP.x - px) > 26 || Math.abs(windP.z - pz) > 30)
+          continue;
+        const sway = Math.sin(elapsed * 2.2 + windP.x * 0.21 + windP.z * 0.13);
+        if (kind === "grass") {
+          windRot.setFromAxisAngle(windAxis, sway * 0.2);
+          windQ.multiply(windRot);
+          windP.x += sway * 0.025;
+        } else {
+          windP.x += sway * (kind === "crown" ? 0.11 : 0.13);
+          windP.z += Math.cos(elapsed * 1.7 + windP.z * 0.13) * 0.045;
+          windRot.setFromAxisAngle(windAxis, sway * 0.04);
+          windQ.multiply(windRot);
+        }
+        tempMat.compose(windP, windQ, windS);
+        batch.setMatrixAt(i, tempMat);
+      }
+      batch.instanceMatrix.needsUpdate = true;
+    }
+  }
+  function draw(dt) {
+    if (wasInside !== inside) {
+      cameraInit = false;
+      wasInside = inside;
+      resize();
+    }
+    if (inside) {
+      avatar.position.set(roomX, 0.08, roomZ);
+      avatar.rotation.y = roomYaw;
+      camera.position.set(11.5, 15.4, -15.5);
+      camera.lookAt(0, 0.5, 0);
+      camera.updateMatrixWorld();
+      renderer.render(room, camera);
+      labels.forEach((el) => (el.hidden = true));
+      garageLabel.hidden = true;
+      roomLabels.forEach((el, i) =>
+        projectLabel(el, roomStops[i].x, 1.1, roomStops[i].z, true),
+      );
+      return;
+    }
+    player.g.position.set(px, 0.14, pz);
+    under.position.set(px, 0.139, pz);
+    under.rotation.set(-Math.PI / 2, yaw, 0, "YXZ");
+    player.g.rotation.set(pitch, yaw, rollBody, "YXZ");
+    desired.set(px, 0, pz);
+    if (!cameraInit) {
+      focus.copy(desired);
+      cameraInit = true;
+    }
+    focus.lerp(desired, 1 - Math.exp(-6 * dt));
+    camera.position.set(focus.x + 17, 21.8, focus.z - 23);
+    camera.lookAt(focus.x, 0.3, focus.z);
+    camera.updateMatrixWorld();
+    sun.position.set(px - 31, 27, pz - 16);
+    sun.target.position.set(px, 0, pz);
+    sun.target.updateMatrixWorld();
+    if (++frameCount % 3 === 0) wind();
+    for (const flag of flags) {
+      const a = flag.geometry.attributes.position;
+      for (let j = 0; j < a.count; j++) {
+        const x = a.getX(j);
+        a.setZ(
+          j,
+          reduce ? 0 : Math.sin(elapsed * 2 + x * 5) * 0.09 * (x + 0.37),
+        );
+      }
+      a.needsUpdate = true;
+      flag.geometry.computeVertexNormals();
+    }
+    waterUniforms.time.value = reduce ? 0 : elapsed;
+    particles.position.set(px, 0, pz);
+    player.brakeMat.emissiveIntensity = braking ? 2.7 : 0.25;
+    player.reverseLamp.emissiveIntensity = vel < -0.05 ? 2 : 0;
+    indicators(player, signal);
+    for (const car of [player, ...traffic])
+      for (const wheel of car.wheels) {
+        wheel.roll.rotation.x +=
+          ((car === player ? vel : car.speed || 0) * dt) / 0.3;
+        if (wheel.front)
+          wheel.pivot.rotation.y = car === player ? wheelAngle : 0;
+      }
+    beacons.forEach((b, i) => {
+      b.position.y = 1.1 + (reduce ? 0 : Math.sin(elapsed * 2 + i) * 0.15);
+      b.visible = !visited.has(i);
+      halos[i].material.opacity = visited.has(i)
+        ? 0.1
+        : 0.34 + 0.1 * Math.sin(elapsed * 2 + i);
+    });
+    signalLights.forEach((lamps, q) =>
+      lamps.forEach((m, i) => {
+        const on = phase(clock, q % 2 === 1);
+        m.color.set(
+          i === on
+            ? on === 2
+              ? "#62d980"
+              : on === 1
+                ? "#ffc03c"
+                : "#e95238"
+            : "#39473e",
+        );
+        m.emissive.set(
+          i === on
+            ? on === 2
+              ? "#36ab57"
+              : on === 1
+                ? "#ff9600"
+                : "#df301e"
+            : "#000000",
+        );
+      }),
+    );
+    post.render(scene);
+    roomLabels.forEach((el) => (el.hidden = true));
+    signAnchors.forEach((g, i) =>
+      projectLabel(
+        labels[i],
+        g.position.x,
+        2.95,
+        g.position.z,
+        Math.hypot(g.position.x - px, g.position.z - pz) < 22,
+      ),
+    );
+    projectLabel(garageLabel, 0, 4.6, 163, Math.hypot(px, pz - 163) < 26);
+  }
+  function updateHUD() {
+    const dot = $("route-dot");
+    if (dot) {
+      dot.setAttribute("cx", clamp(60 + px * 0.51, 8, 112));
+      dot.setAttribute("cy", clamp(112 - (pz + 26) * 0.52, 8, 119));
+    }
+    $("drive-speed").textContent = inside
+      ? "ON FOOT"
+      : (vel < -0.2 ? "R · " : "") + Math.round(Math.abs(vel) * 3.6) + " km/h";
+    $("drive-count").textContent = inside
+      ? roomSeen.size + " / 4 exhibits"
+      : visited.size + " / 6 stops";
+    $("drive-progress").style.width =
+      (inside ? roomSeen.size / 4 : visited.size / 6) * 100 + "%";
+    $("drive-score").textContent = inside
+      ? "Explore the house"
+      : awards.size + " / 3 challenges · " + contacts + " contacts";
+    const c = challenges.find(
+      (c) => Math.abs(pz - c.z) < 13 && Math.abs(px) < 18,
+    );
+    $("mission-title").textContent = inside
+      ? "HOME / EXPLORE"
+      : garageReady
+        ? "PARKED / ENTER HOUSE"
+        : c
+          ? c.label
+          : "FREE DRIVE / KEEP LEFT";
+    $("mission-copy").textContent = inside
+      ? "Walk to glowing exhibits. E exits the house."
+      : garageReady
+        ? "Press E or Enter house."
+        : c
+          ? "Choose your path and control speed."
+          : "Steer freely · reverse with S / ↓. Find the house at the end.";
+  }
+  // Ignore startup hitches. Reduce resolution only after sustained slow frames.
+  let samples = 0,
+    slow = 0,
+    qualityStep = 0;
+  function tick(t) {
+    raf = 0;
+    if (!visible || document.hidden) return;
+    const dt = last ? Math.min(0.045, (t - last) / 1000) : 0;
+    if (last && !inside && qualityStep < 2 && frameCount > 24) {
+      if (t - last > 42) slow++;
+      if (++samples === 90) {
+        if (slow > 60) {
+          qualityStep++;
+          renderer.setPixelRatio(
+            Math.max(0.75, renderer.getPixelRatio() * 0.76),
+          );
+          if (qualityStep === 2) post.simplify?.();
+          resize();
+        }
+        slow = samples = 0;
+      }
+    }
+    last = t;
+    for (let left = dt; left > 0; left -= 1 / 60)
+      update(Math.min(left, 1 / 60));
+    draw(dt);
+    if (frameCount % 3 === 0 || inside) updateHUD();
+    raf = requestAnimationFrame(tick);
+  }
+  function resume() {
+    last = 0;
+    if (!raf && visible && !document.hidden) raf = requestAnimationFrame(tick);
+  }
+  addEventListener("resize", resize);
+  if ("IntersectionObserver" in window)
+    new IntersectionObserver((e) => {
+      visible = e[0].isIntersecting;
+      if (!visible) {
+        keys.clear();
+        held.clear();
+        cancelAnimationFrame(raf);
+        raf = 0;
+        vel = 0;
+        autoSet(false);
+      } else resume();
+    }).observe(host);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      vel = 0;
+      keys.clear();
+      held.clear();
+      autoSet(false);
+    } else resume();
+  });
+  resize();
+  draw(0);
+  updateHUD();
+  resume();
+  host.dataset.engine = "webgl";
+}
