@@ -17,7 +17,7 @@ export function terrain(T, mat) {
       c.width = c.height = 768;
       const q = c.getContext("2d"),
         grass = key === "grass";
-      q.fillStyle = grass ? "#d9dfb7" : "#d1d3df";
+      q.fillStyle = grass ? "#e4e3a4" : "#d5d0c8";
       q.fillRect(0, 0, 768, 768);
       // Wrap each patch at the texture boundary.
       for (let i = 0; i < 360; i++) {
@@ -25,8 +25,8 @@ export function terrain(T, mat) {
           y = rand() * 768,
           r = 5 + rand() * 85;
         q.fillStyle = grass
-          ? ["#47898035", "#f5ea9a55", "#839e5740", "#d1965c36"][i % 4]
-          : ["#604e6b16", "#fbefd919"][i % 2];
+          ? ["#6aaa4538", "#f0d56a55", "#d4894a40", "#f2b07a36"][i % 4]
+          : ["#8a5a4818", "#ffe0b822"][i % 2];
         for (const dx of [-768, 0, 768])
           for (const dy of [-768, 0, 768]) {
             q.beginPath();
@@ -40,7 +40,7 @@ export function terrain(T, mat) {
       }
       if (grass)
         for (let i = 0; i < 620; i++) {
-          q.fillStyle = ["#fcbe56", "#956846", "#cad768", "#fff4c3"][i % 4];
+          q.fillStyle = ["#ffc14e", "#e08a4a", "#d4e05a", "#fff1c4"][i % 4];
           q.beginPath();
           q.ellipse(
             rand() * 768,
@@ -123,7 +123,7 @@ export function grassClump(T) {
     );
     const tone = 0.7 + (i % 4) * 0.07;
     for (let k = 0; k < 5; k++)
-      colors.push(tone * 0.86, tone * 1.05, tone * 0.62);
+      colors.push(tone * 0.94, tone * 1.12, tone * 0.46);
     index.push(b, b + 1, b + 2, b + 1, b + 3, b + 2, b + 2, b + 3, b + 4);
   }
   const g = new T.BufferGeometry();
@@ -250,7 +250,7 @@ export function flax(T) {
     );
     for (let j = 0; j < 12; j++) {
       const t = j < 6 ? 0.7 : 1;
-      c.push(t * 0.19, t * 0.41, t * 0.24);
+      c.push(t * 0.28, t * 0.5, t * 0.18);
     }
   }
   const geo = new T.BufferGeometry();
@@ -285,15 +285,15 @@ void main(){
  w+=wake*2.8;
  vec3 normal=normalize(vec3(.052*sin(3.*k.x+time)+wake,1.,w*.105));
  vec3 reflected=reflect(normalize(vec3(-17.,-21.5,23.)),normal);
- vec3 sky=mix(vec3(.96,.53,.3),vec3(.19,.43,.78),smoothstep(.0,.88,reflected.y));
- vec3 water=mix(vec3(.015,.088,.16),vec3(.086,.43,.38),smoothstep(.18,1.,r));
- vec3 c=mix(water,sky,.16+.23*pow(1.-reflected.y,2.));
- float flash=(.12+.88*exp(-.18*pow(abs(k.x+2.+sin(k.y*.7)),2.)))*pow(max(0.,dot(reflected,normalize(vec3(-.57,.54,.61)))),170.);
- c+=vec3(1.,.68,.35)*flash*smoothstep(-.4,.75,w);
- c+=vec3(.62,.86,.9)*wake;
- c=mix(c,vec3(.04,.16,.22),wet*smoothstep(2.4,0.2,d)*0.35);
+ vec3 sky=mix(vec3(1.,.62,.34),vec3(.18,.62,.78),smoothstep(.0,.88,reflected.y));
+ vec3 water=mix(vec3(.02,.16,.28),vec3(.08,.62,.64),smoothstep(.12,1.,r));
+ vec3 c=mix(water,sky,.18+.28*pow(1.-reflected.y,2.));
+ float flash=(.12+.88*exp(-.18*pow(abs(k.x+2.+sin(k.y*.7)),2.)))*pow(max(0.,dot(reflected,normalize(vec3(-.57,.54,.61)))),150.);
+ c+=vec3(1.,.74,.4)*flash*smoothstep(-.4,.75,w);
+ c+=vec3(.72,.95,.92)*wake;
+ c=mix(c,vec3(.03,.22,.28),wet*smoothstep(2.4,0.2,d)*0.35);
  float shore=r+.009*w;
- c+=vec3(.42,.57,.5)*(smoothstep(.96,1.,shore)+.5*smoothstep(.88,.97,r)*smoothstep(.32,.9,sin(104.*shore-time*1.8)));
+ c+=vec3(1.,.98,.93)*(smoothstep(.945,1.015,shore)*.9+.42*smoothstep(.87,.97,r)*smoothstep(.28,.92,sin(90.*shore-time*1.8)));
  float alpha=mix(0.94,0.42,wet*smoothstep(3.1,0.25,d));
  gl_FragColor=vec4(c,alpha);
  #include <tonemapping_fragment>

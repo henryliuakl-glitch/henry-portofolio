@@ -1,5 +1,5 @@
-import { lighting } from "./light.js";
-import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js";
+import { lighting } from "./light.js?v=15";
+import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=15";
 import { streets, spur, roadAt, phase, approach } from "./roads.js";
 import { integrate } from "./physics.js";
 // V11 keeps the opening drive and portfolio stops, and raises model, light and contact feedback.
@@ -22,16 +22,16 @@ export async function startDrive() {
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.2;
   const scene = new T.Scene();
-  scene.background = new T.Color("#3e5164");
-  scene.fog = new T.Fog("#6a8290", 96, 220);
+  scene.background = new T.Color("#f0a56e");
+  scene.fog = new T.Fog("#f2b888", 78, 205);
   const camera = new T.OrthographicCamera(-15, 15, 10, -10, 0.1, 260);
   const post = lighting(T, renderer, camera, mobile);
-  const hemi = new T.HemisphereLight("#d5e2ff", "#6a4a52", 1.42);
+  const hemi = new T.HemisphereLight("#ffd2b0", "#c46a52", 1.55);
   scene.add(hemi);
-  const sun = new T.DirectionalLight("#ffd0a0", 4.05);
-  sun.position.set(-31, 27, -16);
+  const sun = new T.DirectionalLight("#ffb15a", 3.7);
+  sun.position.set(-34, 20, -18);
   sun.castShadow = true;
   sun.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
   sun.shadow.camera.left = -20;
@@ -44,23 +44,23 @@ export async function startDrive() {
   sun.shadow.bias = -0.00025;
   sun.shadow.radius = 2.4;
   scene.add(sun, sun.target);
-  const rim = new T.DirectionalLight("#8fd4dc", 0.82);
+  const rim = new T.DirectionalLight("#7fe4ea", 1.05);
   rim.position.set(20, 12, 35);
   scene.add(rim);
-  const bounce = new T.DirectionalLight("#ffb27a", 0.38);
+  const bounce = new T.DirectionalLight("#ff9a62", 0.55);
   bounce.position.set(-8, 4, 18);
   scene.add(bounce);
   const M = (c, extra = {}) =>
     new T.MeshStandardMaterial({ color: c, roughness: 0.87, ...extra });
   const mat = {
-    grass: M("#9fbf78"),
-    road: M("#4a5160", { roughness: 0.74 }),
-    curb: M("#d8b89a"),
-    path: M("#d8c6b0"),
+    grass: M("#b7c86a"),
+    road: M("#3c4452", { roughness: 0.7 }),
+    curb: M("#f0b48a"),
+    path: M("#e8b48c"),
     white: M("#fff0d3"),
     yellow: M("#edc95c"),
     dark: M("#263a40"),
-    trunk: M("#755143"),
+    trunk: M("#8a5538"),
     glass: M("#1d3c52", { roughness: 0.12, metalness: 0.42 }),
     silver: M("#e4ecee", { metalness: 0.62, roughness: 0.22 }),
     rubber: M("#202826"),
@@ -349,7 +349,7 @@ export async function startDrive() {
     inner - 0.29,
     inner - 0.29,
     0.18,
-    M("#82965d"),
+    M("#8fbf4e"),
     0,
     0.29,
     islandZ,
@@ -426,7 +426,7 @@ export async function startDrive() {
       0.35,
       0.52,
       0.4,
-      j % 2 ? M("#bcaa68") : M("#527b54"),
+      j % 2 ? M("#e0b45a") : M("#5ea84a"),
       x,
       0.51,
       z,
@@ -511,6 +511,30 @@ export async function startDrive() {
     tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     return new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide });
   }
+  const props = [];
+  function knockable(g, radius, span = 0) {
+    g.userData.knockable = true;
+    props.push({
+      g,
+      r: radius,
+      span,
+      hx: g.position.x,
+      hy: g.position.y,
+      hz: g.position.z,
+      hrx: g.rotation.x,
+      hry: g.rotation.y,
+      hrz: g.rotation.z,
+      x: g.position.x,
+      z: g.position.z,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      spinX: 0,
+      spinZ: 0,
+      cool: 0,
+    });
+  }
   function sign(d, l, title, sub) {
     const p = pos(d, l),
       g = new T.Group();
@@ -538,6 +562,7 @@ export async function startDrive() {
       g,
       false,
     );
+    knockable(g, 1.35);
     return g;
   }
   const stops = [
@@ -620,9 +645,9 @@ export async function startDrive() {
     scene.add(g);
     return g;
   }
-  const houseColors = ["#e2bf9a", "#eed7bc", "#7ca5a4", "#dba480"],
+  const houseColors = ["#f0c09a", "#f6ddb8", "#6eb8b4", "#e8a878"],
     houseM = houseColors.map((c) => M(c));
-  const roofM = ["#4b6175", "#9f6460", "#537a78"].map((c) => M(c));
+  const roofM = ["#c45b4a", "#e08958", "#3e8f96"].map((c) => M(c));
   function gable(g, w, d, h, rise, m) {
     const ww = w / 2 + 0.24,
       dd = d / 2 + 0.25,
@@ -664,12 +689,12 @@ export async function startDrive() {
     }
   }
   const buildingBounds = [];
-  const windowLight = M("#ffd8a1", {
-    emissive: "#ffb15a",
+  const windowLight = M("#ffe0a8", {
+    emissive: "#ff9a3c",
     emissiveIntensity: 2.15,
   });
-  const lampLight = M("#fff5d9", {
-    emissive: "#ffd089",
+  const lampLight = M("#fff1c8", {
+    emissive: "#ffb24a",
     emissiveIntensity: 4.1,
   });
   function building(x, z, n, large = false) {
@@ -724,12 +749,6 @@ export async function startDrive() {
     return g;
   }
   function fence(x, z, count, angle = 0) {
-    buildingBounds.push({
-      x: x + (count - 1) * 0.325,
-      z,
-      w: count * 0.325,
-      d: 0.12,
-    });
     const g = groupAt(x, z);
     g.rotation.y = angle;
     for (let j = 0; j < count; j++) {
@@ -739,6 +758,7 @@ export async function startDrive() {
         box(0.66, 0.1, 0.1, mat.cream, j * 0.65 + 0.32, 0.65, 0, g);
       }
     }
+    knockable(g, 0.85, (count - 1) * 0.65);
   }
   const reserved = stops.map((s) => pos(s.d, -9));
   const nearCross = (p, m = 6) =>
@@ -804,15 +824,18 @@ export async function startDrive() {
     );
     banner.rotation.y = side * 0.1;
     flags.push(banner);
+    knockable(g, 0.85);
   }
   const poleM = M("#63776e");
+  const lampGroups = [];
   function lamp(p) {
     if (roadAt(p.x, p.z) || nearCross(p, 5) || Math.abs(p.z - 144) < 5) return;
-    buildingBounds.push({ x: p.x, z: p.z, w: 0.12, d: 0.12 });
     const g = groupAt(p.x, p.z);
     cyl(0.075, 0.1, 4, poleM, 0, 2, 0, g, 8);
     box(1.2, 0.1, 0.1, poleM, -0.55, 3.95, 0, g);
     box(0.45, 0.12, 0.25, lampLight, -1.1, 3.87, 0, g);
+    lampGroups.push(g);
+    knockable(g, 0.78);
   }
   for (let d = 20; d < length; d += 15) lamp(pos(d, 4.7));
   const signalD = nearest(0, 48.8);
@@ -824,11 +847,11 @@ export async function startDrive() {
         0,
         56 + 4.15 * Math.sin(angle) - 7.2 * Math.cos(angle),
       );
-    buildingBounds.push({ x: p.x, z: p.z, w: 0.14, d: 0.14 });
     let g = groupAt(p.x, p.z);
     g.rotation.y = -angle;
     cyl(0.09, 0.12, 3.1, poleM, 0, 1.55, 0, g);
     box(0.35, 1.05, 0.32, mat.dark, 0, 2.85, 0, g);
+    knockable(g, 0.8);
     let lamps = [];
     for (let i = 0; i < 3; i++) {
       let m = M("#36443c", { emissive: "#000000", emissiveIntensity: 1.5 });
@@ -882,11 +905,11 @@ export async function startDrive() {
   const crownGeo = foliage(T, mobile),
     leafGeo = new T.IcosahedronGeometry(1, 1),
     trunkGeo = new T.CylinderGeometry(0.11, 0.24, 1, 9);
-  const greens = ["#398369", "#77a752", "#dbac4b", "#cc593a"].map((c) =>
+  const greens = ["#3f9a58", "#9ccc45", "#e0b23a", "#e06a42"].map((c) =>
     M(c, { vertexColors: true, side: T.DoubleSide }),
   );
-  const grassM = ["#53835c", "#87ab50", "#b9bd65", "#779848"].map((c) => M(c));
-  const floral = ["#f7c85e", "#f1d9a3", "#e68c8e"].map((c) => M(c));
+  const grassM = ["#6aaa42", "#a4cc48", "#d0d45a", "#86b848"].map((c) => M(c));
+  const floral = ["#ffc14e", "#ffd7a0", "#ff8d78"].map((c) => M(c));
   for (let d = 3; d < length; d += 2.3) {
     for (const side of [-1, 1]) {
       const l = side * (side > 0 ? 10 + rnd() * 15 : 7 + rnd() * 15),
@@ -1082,7 +1105,7 @@ export async function startDrive() {
   for (let i = 0; i < 12; i++) {
     const x = (i % 2 ? 1 : -1) * (82 + rnd() * 12),
       z = i * 15 - 10;
-    mesh(new T.IcosahedronGeometry(1, 0), M("#879b79"), x, -1, z).scale.set(
+    mesh(new T.IcosahedronGeometry(1, 0), M("#d48962"), x, -1, z).scale.set(
       16 + rnd() * 8,
       7 + rnd() * 7,
       14 + rnd() * 10,
@@ -1110,8 +1133,8 @@ export async function startDrive() {
   const darkTrim = M("#2e3b49"),
     copper = M("#bf7760"),
     panelM = M("#29445a"),
-    paving = M("#cf9c83"),
-    waterEdge = M("#b7a98d");
+    paving = M("#e2a078"),
+    waterEdge = M("#f0c09a");
   function glow(x, y, z, color, size, parent = scene) {
     const a = new T.Sprite(
       new T.SpriteMaterial({
@@ -1128,11 +1151,7 @@ export async function startDrive() {
     parent.add(a);
     return a;
   }
-  for (let d = 20; d < length; d += 15) {
-    const p = pos(d, 4.7);
-    if (roadAt(p.x, p.z) || nearCross(p, 5) || Math.abs(p.z - 144) < 5) continue;
-    glow(p.x - 1.1, 3.78, p.z, "#ffd7a0", 1.7);
-  }
+  for (const g of lampGroups) glow(-1.1, 3.78, 0, "#ffc56a", 2.15, g);
   function lightBar(g, x, y, z, w = 0.9, h = 0.12) {
     box(w, h, 0.1, glowMat, x, y, z, g, false);
     glow(x, y, z - 0.08, "#49efc5", w * 2.0, g);
@@ -1339,7 +1358,7 @@ export async function startDrive() {
   const particles = new T.Points(
     particleGeo,
     new T.PointsMaterial({
-      color: "#ffdfa9",
+      color: "#ffd0a0",
       size: 0.105,
       transparent: true,
       opacity: 0.5,
@@ -1526,6 +1545,10 @@ export async function startDrive() {
   }
   // Instance repeated static building/fence parts with identical geometry/material.
   scene.updateMatrixWorld(true);
+  function underKnockable(o) {
+    for (let p = o; p; p = p.parent) if (p.userData?.knockable) return true;
+    return false;
+  }
   const staticGroups = new Map();
   scene.traverse((o) => {
     if (
@@ -1536,7 +1559,8 @@ export async function startDrive() {
       o.material.map ||
       signalLights.flat().includes(o.material) ||
       beacons.includes(o) ||
-      flags.includes(o)
+      flags.includes(o) ||
+      underKnockable(o)
     )
       return;
     const key = o.geometry.uuid + "|" + o.material.uuid + "|" + o.castShadow;
@@ -1679,7 +1703,26 @@ export async function startDrive() {
   }
   garageHouse();
   // Traffic chooses a real roundabout entrance and exit. Positive circulation is clockwise in world coordinates.
-  const trafficColors = ["#bf805d", "#819ba3", "#dbb77b", "#c3b7bc", "#8aa0b5", "#c9846a"];
+  const trafficColors = [
+    "#e07a4a",
+    "#3aa0b8",
+    "#f0c15a",
+    "#d45d78",
+    "#5f86d6",
+    "#e08958",
+    "#49b39a",
+    "#f08a62",
+    "#7d6ad4",
+    "#efc56a",
+    "#d96b4e",
+    "#3f9ec4",
+    "#c984d0",
+    "#6fbf62",
+    "#ef9a4a",
+    "#4f78c8",
+    "#e06a88",
+    "#d4b15a",
+  ];
   function trafficRoute(entry, exit, laneRadius) {
     if (exit === 3) laneRadius = 7.35;
     const a = -Math.PI / 2 + (entry * Math.PI) / 2,
@@ -1709,12 +1752,24 @@ export async function startDrive() {
     return c;
   }
   const trafficStarts = [
-    { x: 1.7, z: 18, yaw: 0 },
+    { x: 1.7, z: 10, yaw: 0 },
+    { x: 1.7, z: 44, yaw: 0 },
+    { x: -1.7, z: 6, yaw: Math.PI },
     { x: -1.7, z: 128, yaw: Math.PI },
-    { x: -22, z: 57.7, yaw: Math.PI / 2 },
+    { x: 1.7, z: 114, yaw: 0 },
+    { x: -1.7, z: 78, yaw: Math.PI },
+    { x: -46.3, z: 10, yaw: 0 },
+    { x: -46.3, z: 40, yaw: 0 },
+    { x: -49.7, z: 72, yaw: Math.PI },
+    { x: -49.7, z: 120, yaw: Math.PI },
+    { x: 49.7, z: 14, yaw: 0 },
+    { x: 49.7, z: 74, yaw: 0 },
+    { x: 46.3, z: 42, yaw: Math.PI },
+    { x: 46.3, z: 122, yaw: Math.PI },
+    { x: -26, z: 57.7, yaw: Math.PI / 2 },
     { x: 24, z: 54.3, yaw: -Math.PI / 2 },
-    { x: 1.7, z: -4, yaw: 0 },
-    { x: -46.3, z: 36, yaw: 0 },
+    { x: -22, z: 145.7, yaw: Math.PI / 2 },
+    { x: 26, z: 142.3, yaw: -Math.PI / 2 },
   ];
   const traffic = trafficColors.map((c, i) => ({
     ...makeCar(c),
@@ -2258,6 +2313,14 @@ export async function startDrive() {
       });
       place(v);
     });
+    for (const p of props) {
+      p.x = p.hx;
+      p.z = p.hz;
+      p.y = 0;
+      p.vx = p.vy = p.vz = p.spinX = p.spinZ = p.cool = 0;
+      p.g.position.set(p.hx, p.hy, p.hz);
+      p.g.rotation.set(p.hrx, p.hry, p.hrz);
+    }
     visited.clear();
     roomSeen.clear();
     awards.clear();
@@ -2397,6 +2460,61 @@ export async function startDrive() {
     }
     return d;
   }
+  function propCenter(p) {
+    const mid = p.span * 0.5;
+    return [
+      p.x + Math.cos(p.g.rotation.y) * mid,
+      p.z - Math.sin(p.g.rotation.y) * mid,
+    ];
+  }
+  function hitProps() {
+    if (Math.abs(vel) < 0.45) return;
+    for (const p of props) {
+      if (p.cool > 0) continue;
+      const [cx, cz] = propCenter(p);
+      const dx = cx - px,
+        dz = cz - pz,
+        dist = Math.hypot(dx, dz);
+      if (dist > p.r + p.span * 0.5 + 1.05) continue;
+      const nx = dist > 0.05 ? dx / dist : Math.sin(yaw),
+        nz = dist > 0.05 ? dz / dist : Math.cos(yaw);
+      const push = Math.max(8, Math.abs(vel) * 1.55);
+      p.vx = nx * push + Math.sin(yaw) * vel * 0.35;
+      p.vz = nz * push + Math.cos(yaw) * vel * 0.35;
+      p.vy = 3.4 + Math.min(3.2, Math.abs(vel) * 0.16);
+      p.spinX = (Math.random() - 0.5) * 9;
+      p.spinZ = (Math.random() - 0.5) * 9;
+      p.cool = 0.55;
+      impact = Math.min(0.55, 0.22 + Math.abs(vel) * 0.02);
+      burstSparks();
+    }
+  }
+  function stepProps(dt) {
+    for (const p of props) {
+      p.cool = Math.max(0, p.cool - dt);
+      if (p.y <= 0 && Math.hypot(p.vx, p.vz) < 0.04 && Math.abs(p.vy) < 0.04)
+        continue;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.y += p.vy * dt;
+      p.vy -= 18 * dt;
+      p.vx *= Math.exp(-1.15 * dt);
+      p.vz *= Math.exp(-1.15 * dt);
+      if (p.y < 0) {
+        p.y = 0;
+        p.vy = p.vy < -1.4 ? -p.vy * 0.28 : 0;
+        p.vx *= 0.52;
+        p.vz *= 0.52;
+        p.spinX *= 0.45;
+        p.spinZ *= 0.45;
+      }
+      p.g.position.set(p.x, p.y, p.z);
+      p.g.rotation.x += p.spinX * dt;
+      p.g.rotation.z += p.spinZ * dt;
+      p.spinX *= Math.exp(-1.4 * dt);
+      p.spinZ *= Math.exp(-1.4 * dt);
+    }
+  }
   let locTimer = 0;
   function drive(dt) {
     locTimer -= dt;
@@ -2509,6 +2627,7 @@ export async function startDrive() {
     } else if (!solid(nx, pz)) px = nx;
     else if (!solid(px, nz)) pz = nz;
     yaw = heading;
+    hitProps();
     if (auto && !waiting && Math.abs(vel) < 0.15 && !garageReady) {
       stalled += dt;
       if (stalled > 3) {
@@ -2633,6 +2752,7 @@ export async function startDrive() {
     else {
       traffic.forEach((v) => advanceTraffic(v, dt));
       drive(dt);
+      stepProps(dt);
     }
   }
   const focus = new T.Vector3(),

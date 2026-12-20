@@ -43,7 +43,7 @@ export function lighting(T, renderer, camera, mobile) {
  for(int j=0;j<4;j++){
  vec2 o=vec2(j%2,j/2)*2.-1.;
  vec3 s=texture2D(src,v+o*pixel).rgb;
- c+=min(s,vec3(6.))*smoothstep(.62,1.45,max(s.r,max(s.g,s.b)));
+ c+=min(s,vec3(6.))*smoothstep(.46,1.22,max(s.r,max(s.g,s.b)));
  }
  gl_FragColor=vec4(.25*c,1.);
  }`,
@@ -90,10 +90,11 @@ export function lighting(T, renderer, camera, mobile) {
  c*=1.-min(.52,ao*2.05/float(count));
  c*=1.-min(.28,contact*.11);
  float luma=dot(c,vec3(.21,.72,.07));
- c+=vec3(.01,.012,.028)*(1.-smoothstep(.02,.38,luma));
- c+=texture2D(glow,v).rgb*.38;
- c=mix(c,c*vec3(1.06,1.01,.93),smoothstep(.15,.85,luma));
- c*=1.-.16*smoothstep(.16,.78,length(v-.5));
+ c=mix(vec3(luma),c,1.24);
+ c+=vec3(.0,.028,.036)*(1.-smoothstep(.02,.4,luma));
+ c+=texture2D(glow,v).rgb*.64;
+ c=mix(c,c*vec3(1.14,1.02,.86),smoothstep(.16,.84,luma));
+ c*=1.-.18*smoothstep(.18,.8,length(v-.5));
  gl_FragColor=vec4(c,1.);
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
