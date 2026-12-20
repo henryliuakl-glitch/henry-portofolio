@@ -254,7 +254,7 @@ if('IntersectionObserver'in window)new IntersectionObserver(e=>{visible=e[0].isI
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(frame);frame=0;keys.clear();hold.clear();autoSet(false);speed=0}else resume()});addEventListener('resize',resize);resize();updateHUD();resume();
 };
 </script><script type="module">
-import {startDrive} from './game-v11.js?v=16';
+import {startDrive} from './game-v11.js?v=17';
 try{await startDrive()}catch(error){console.warn('3D renderer unavailable; using compatibility mode',error);const canvas=document.querySelector('#drive-world');canvas.replaceWith(canvas.cloneNode());document.querySelector('#drive-stops').replaceChildren();document.querySelector('#drive').dataset.engine='canvas';window.startCanvasFallback();}
 </script><script>document.querySelectorAll('.nz-dot').forEach((d,i)=>d.style.setProperty('--dy',String(i%13/4)));document.querySelector('.nz-location').addEventListener('click',e=>{const b=e.currentTarget;b.setAttribute('aria-expanded',String(b.getAttribute('aria-expanded')!=='true'))});</script><script>(()=>{const hero=document.querySelector('.profile-hero'),nav=document.querySelector('header'),map=hero?.querySelector('.nz-map'),svg=map?.querySelector('svg');if(!svg)return;
 function size(){hero.style.setProperty('--profile-nav-height',(nav?.getBoundingClientRect().height||73)+'px')}size();if(nav&&'ResizeObserver'in window)new ResizeObserver(size).observe(nav);

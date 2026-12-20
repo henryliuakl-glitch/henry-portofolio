@@ -1,8 +1,8 @@
-import { lighting } from "./light.js?v=16";
-import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=16";
+import { lighting } from "./light.js?v=17";
+import { terrain, foliage, grassClump, swift, flax, pondShader, pondVertex } from "./art.js?v=17";
 import { streets, spur, roadAt, phase, approach } from "./roads.js";
-import { integrate } from "./physics.js?v=16";
-import { createAudio } from "./audio.js?v=16";
+import { integrate } from "./physics.js?v=17";
+import { createAudio } from "./audio.js?v=17";
 // V11 keeps the opening drive and portfolio stops, and raises model, light and contact feedback.
 export async function startDrive() {
   const T =
@@ -516,7 +516,14 @@ export async function startDrive() {
   const props = [];
   function knockable(g, radius, span = 0) {
     g.userData.knockable = true;
+    g.updateMatrixWorld(true);
+    const bounds = new T.Box3().setFromObject(g);
+    const size = bounds.getSize(new T.Vector3());
     props.push({
+      halfX: Math.max(0.12, size.x * 0.5),
+      halfY: Math.max(0.12, size.y * 0.5),
+      halfZ: Math.max(0.12, size.z * 0.5),
+      midY: (bounds.min.y + bounds.max.y) * 0.5 - g.position.y,
       g,
       r: radius,
       span,
@@ -633,61 +640,80 @@ export async function startDrive() {
     scene.add(g);
     return g;
   }
-  const glyph = {
-    A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-    C: ["01111", "10000", "10000", "10000", "10000", "10000", "01111"],
-    D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-    E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-    G: ["01111", "10000", "10000", "10111", "10001", "10001", "01110"],
-    H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-    I: ["11111", "00100", "00100", "00100", "00100", "00100", "11111"],
-    L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-    N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-    O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-    P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-    R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-    S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-    T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-    U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-    V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-    X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
-    Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-    Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
-    " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
-  };
-  const brickMat = M("#f4efe4", { roughness: 0.62 });
-  const brickEdge = M("#d7c4a4", { roughness: 0.7 });
-  function placeWord(text, x, z, yaw, cell, stop = -1) {
+  const letterFace = M("#fffdf8", {
+    roughness: 0.38,
+    emissive: "#ffe7c2",
+    emissiveIntensity: 0.22,
+  });
+  const letterSide = M("#2c3d42", { roughness: 0.5 });
+  function sampleLetter(ch, height) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 72;
+    canvas.height = 96;
+    const q = canvas.getContext("2d");
+    q.clearRect(0, 0, 72, 96);
+    q.fillStyle = "#fff";
+    q.font = "900 78px Arial, sans-serif";
+    q.textAlign = "center";
+    q.textBaseline = "middle";
+    q.fillText(ch, 36, 50);
+    const img = q.getImageData(0, 0, 72, 96).data;
+    const step = 4;
+    const unit = height / 22;
+    const g = new T.Group();
+    let minX = 99,
+      maxX = -99;
+    for (let y = 0; y < 96; y += step) {
+      for (let x = 0; x < 72; x += step) {
+        let on = false;
+        for (let yy = y; yy < y + step && !on; yy++)
+          for (let xx = x; xx < x + step; xx++) {
+            const i = (yy * 72 + xx) * 4;
+            if (img[i + 3] > 90 && img[i] > 160) on = true;
+          }
+        if (!on) continue;
+        const bx = (x + step * 0.5 - 36) * unit * 0.28;
+        const by = (96 - (y + step * 0.5)) * unit * 0.28;
+        minX = Math.min(minX, bx);
+        maxX = Math.max(maxX, bx);
+        box(unit * 1.05, unit * 1.05, unit * 0.42, letterSide, bx, by, -unit * 0.12, g, false);
+        box(unit * 0.92, unit * 0.92, unit * 0.7, letterFace, bx, by, unit * 0.08, g);
+      }
+    }
+    const width = Math.max(height * 0.28, maxX - minX + unit);
+    return { g, width };
+  }
+  function placeWord(text, x, z, yaw, height, stop = -1, span = 0) {
     const chars = [...text.toUpperCase()];
-    const pitch = cell * 5.6;
-    const span = (chars.length - 1) * pitch;
+    const letters = chars.map((ch) =>
+      ch === " " ? { g: null, width: height * 0.34 } : sampleLetter(ch, height),
+    );
+    const gap = height * 0.1;
+    let total =
+      letters.reduce((sum, letter) => sum + letter.width, 0) +
+      gap * (letters.length - 1);
+    const scale = span > 0 ? span / total : 1;
+    total *= scale;
     const anchor = groupAt(x, z);
     if (stop >= 0) signAnchors.push(anchor);
-    chars.forEach((ch, i) => {
-      const along = -span / 2 + i * pitch;
-      const g = groupAt(
-        x + Math.cos(yaw) * along,
-        z - Math.sin(yaw) * along,
-      );
-      g.rotation.y = yaw;
-      const rows = glyph[ch] || glyph[" "];
-      rows.forEach((row, ry) => {
-        [...row].forEach((bit, rx) => {
-          if (bit !== "1") return;
-          const bx = (rx - 2) * cell;
-          const by = cell * 0.55 + (6 - ry) * cell;
-          box(cell * 0.9, cell * 0.9, cell * 0.72, brickMat, bx, by, 0, g);
-          box(cell * 0.96, cell * 0.16, cell * 0.78, brickEdge, bx, by - cell * 0.38, 0, g, false);
-        });
-      });
-      if (ch !== " ") {
-        knockable(g, Math.max(0.85, cell * 2.3));
+    let cursor = -total / 2;
+    letters.forEach((letter, i) => {
+      const width = letter.width * scale;
+      if (letter.g) {
+        const along = cursor + width / 2;
+        const g = groupAt(x + Math.cos(yaw) * along, z - Math.sin(yaw) * along);
+        g.rotation.y = yaw;
+        g.scale.setScalar(scale);
+        g.add(letter.g);
+        letter.g.position.set(0, 0, 0);
+        knockable(g, Math.max(0.9, width * 0.55));
         props[props.length - 1].stop = stop;
       }
+      cursor += width + gap * scale;
     });
     return anchor;
   }
-  placeWord("HENRY LIU", 0, -20.4, 0, 0.34);
+  placeWord("HENRY LIU", 0, -20.2, Math.PI, 2.35);
   const stopWords = [
     "RESEARCH",
     "EXPERIENCE",
@@ -700,7 +726,16 @@ export async function startDrive() {
     const p = at(s.d);
     const t = tangent(s.d);
     const yaw = Math.atan2(t.x, t.z) + Math.PI;
-    placeWord(stopWords[i], p.x, p.z, yaw, i === 1 || i === 2 ? 0.17 : 0.19, i);
+    const wide = i === 2 || i === 3;
+    placeWord(
+      stopWords[i],
+      p.x,
+      p.z,
+      yaw,
+      wide ? 2.15 : 1.55,
+      i,
+      wide ? (i === 3 ? 13.5 : 8.6) : 0,
+    );
   });
   const houseColors = ["#f0c09a", "#f6ddb8", "#6eb8b4", "#e8a878"],
     houseM = houseColors.map((c) => M(c));
@@ -899,6 +934,52 @@ export async function startDrive() {
     knockable(g, 0.78);
   }
   for (let d = 20; d < length; d += 15) lamp(pos(d, 4.7));
+  const coneM = M("#e36a32"),
+    crateM = M("#c9844a"),
+    binM = M("#3f6f78"),
+    tireM = M("#2a3030"),
+    hedgeM = M("#4f8a3c");
+  function roadside(d, side, kind) {
+    const p = pos(d, side * 5.6);
+    if (
+      roadAt(p.x, p.z) ||
+      nearCross(p, 7) ||
+      Math.hypot(p.x, p.z - 96) < 16 ||
+      p.z < -16 ||
+      p.z > 150
+    )
+      return;
+    const g = groupAt(p.x, p.z);
+    g.rotation.y = side > 0 ? 0.2 : -0.2;
+    if (kind === 0) {
+      cyl(0.16, 0.28, 0.72, coneM, 0, 0.4, 0, g, 8);
+      box(0.42, 0.06, 0.42, mat.white, 0, 0.08, 0, g);
+    } else if (kind === 1) {
+      box(0.7, 0.55, 0.55, crateM, 0, 0.3, 0, g);
+      box(0.74, 0.06, 0.58, mat.cream, 0, 0.58, 0, g);
+    } else if (kind === 2) {
+      box(0.48, 0.7, 0.42, binM, 0, 0.38, 0, g);
+      box(0.52, 0.08, 0.46, mat.dark, 0, 0.76, 0, g);
+    } else if (kind === 3) {
+      for (let j = 0; j < 3; j++) {
+        const tire = cyl(0.28, 0.28, 0.16, tireM, 0, 0.16 + j * 0.17, 0, g, 12);
+        tire.rotation.x = Math.PI / 2;
+      }
+    } else if (kind === 4) {
+      box(1.5, 0.7, 0.55, hedgeM, 0, 0.38, 0, g);
+      box(1.6, 0.16, 0.62, M("#6aa24a"), 0, 0.78, 0, g);
+    } else if (kind === 5) {
+      box(1.3, 0.1, 0.42, mat.trunk, 0, 0.42, 0, g);
+      box(0.1, 0.42, 0.42, mat.trunk, -0.52, 0.21, 0, g);
+      box(0.1, 0.42, 0.42, mat.trunk, 0.52, 0.21, 0, g);
+    } else {
+      cyl(0.12, 0.14, 0.85, mat.cream, 0, 0.44, 0, g, 8);
+      box(0.28, 0.08, 0.28, coneM, 0, 0.9, 0, g);
+    }
+    knockable(g, kind === 4 || kind === 5 ? 1.05 : 0.7);
+  }
+  for (let d = 10, n = 0; d < length - 8; d += 7.5, n++)
+    roadside(d, n % 2 ? 1 : -1, n % 7);
   const signalD = nearest(0, 48.8);
   const signalLights = [];
   for (let q = 0; q < 4; q++) {
@@ -1051,6 +1132,7 @@ export async function startDrive() {
   const grassMats = grassM.map((c) =>
     M(c.color, { vertexColors: true, side: T.DoubleSide }),
   );
+  const pebbleM = M("#cbb89a");
   function clearOfRoad(x, z, pad = 2.45) {
     if (roadAt(x, z) || nearLake(x, z, 0.4)) return false;
     for (const [dx, dz] of [
@@ -1098,7 +1180,41 @@ export async function startDrive() {
           new T.Vector3(gx + (rnd() - 0.5) * 0.3, 0.38, gz + (rnd() - 0.5) * 0.3),
           [0.09, 0.08, 0.09],
         );
+      if (rnd() < 0.08)
+        inst(
+          "pebble",
+          leafGeo,
+          pebbleM,
+          new T.Vector3(gx, 0.08, gz),
+          [0.18 + rnd() * 0.16, 0.09, 0.16 + rnd() * 0.12],
+          rnd() * 6,
+        );
+      if (rnd() < 0.06)
+        inst(
+          "shrub",
+          leafGeo,
+          grassM[(idx + 1) % 4],
+          new T.Vector3(gx, 0.32, gz),
+          [0.48, 0.4, 0.46],
+          rnd() * 6,
+        );
     }
+  }
+  const dirtM = M("#c6a46a");
+  for (let i = 0; i < 70; i++) {
+    const x = (rnd() - 0.5) * 100,
+      z = -20 + rnd() * 160;
+    if (!clearOfRoad(x, z, 3.2) || Math.hypot(x, z - 96) < 16) continue;
+    flat(2.4 + rnd() * 3.2, 1.6 + rnd() * 2.2, dirtM, x, z, 0.03);
+    if (rnd() < 0.55)
+      for (let k = 0; k < 4; k++)
+        inst(
+          "wildflower" + (k % 3),
+          leafGeo,
+          floral[k % 3],
+          new T.Vector3(x + (rnd() - 0.5) * 1.2, 0.34, z + (rnd() - 0.5) * 1.1),
+          [0.12, 0.1, 0.12],
+        );
   }
   const fan = flax(T),
     fanMat = M("#ffffff", { vertexColors: true, side: T.DoubleSide });
@@ -1175,7 +1291,7 @@ export async function startDrive() {
     );
     rock.scale.set(s * 1.15, s * 0.92, s * 1.05);
     rock.rotation.y = tone * 0.7;
-    ranges.push({ x, z, r: s * 1.15 + 5.5 });
+    ranges.push({ x, z, r: s * 1.02 });
   }
   let ridgeTone = 0;
   for (let z = -52; z <= 176; z += 8.5) {
@@ -2622,19 +2738,38 @@ export async function startDrive() {
       }
     }
   }
+  function restProp(p) {
+    p.g.position.set(p.x, p.y, p.z);
+    p.g.updateMatrixWorld(true);
+    const bounds = new T.Box3().setFromObject(p.g);
+    if (bounds.min.y < 0.04) p.y += 0.04 - bounds.min.y;
+  }
   function stepProps(dt) {
     for (const p of props) {
       p.cool = Math.max(0, p.cool - dt);
-      if (p.y <= 0 && Math.hypot(p.vx, p.vz) < 0.04 && Math.abs(p.vy) < 0.04)
+      const moving =
+        p.y > 0.02 ||
+        Math.hypot(p.vx, p.vz) >= 0.04 ||
+        Math.abs(p.vy) >= 0.04 ||
+        Math.abs(p.spinX) >= 0.04 ||
+        Math.abs(p.spinZ) >= 0.04;
+      if (!moving) {
+        restProp(p);
+        p.g.position.set(p.x, p.y, p.z);
         continue;
+      }
       p.x += p.vx * dt;
       p.z += p.vz * dt;
       p.y += p.vy * dt;
       p.vy -= 18 * dt;
       p.vx *= Math.exp(-1.15 * dt);
       p.vz *= Math.exp(-1.15 * dt);
-      if (p.y < 0) {
-        p.y = 0;
+      p.g.rotation.x += p.spinX * dt;
+      p.g.rotation.z += p.spinZ * dt;
+      p.spinX *= Math.exp(-1.4 * dt);
+      p.spinZ *= Math.exp(-1.4 * dt);
+      restProp(p);
+      if (p.y + p.midY - p.halfY < 0.08 && p.vy < 0) {
         p.vy = p.vy < -1.4 ? -p.vy * 0.28 : 0;
         p.vx *= 0.52;
         p.vz *= 0.52;
@@ -2642,10 +2777,6 @@ export async function startDrive() {
         p.spinZ *= 0.45;
       }
       p.g.position.set(p.x, p.y, p.z);
-      p.g.rotation.x += p.spinX * dt;
-      p.g.rotation.z += p.spinZ * dt;
-      p.spinX *= Math.exp(-1.4 * dt);
-      p.spinZ *= Math.exp(-1.4 * dt);
     }
   }
   let locTimer = 0;
@@ -2753,11 +2884,10 @@ export async function startDrive() {
         const sx = x + Math.sin(heading) * offset,
           sz = z + Math.cos(heading) * offset;
         return (
-          Math.hypot(sx, sz - 96) < inner + 0.16 ||
-          Math.abs(sx) > 76 ||
-          sz < -50 ||
-          sz > 169 ||
-          ranges.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 0.55) ||
+          Math.abs(sx) > 84 ||
+          sz < -58 ||
+          sz > 182 ||
+          ranges.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r) ||
           (sz > 161.2 && Math.abs(sx) > 2.1 && Math.abs(sx) < 4.7) ||
           obstacles.some(
             (o) =>
@@ -2772,6 +2902,22 @@ export async function startDrive() {
     } else if (!solid(nx, pz)) px = nx;
     else if (!solid(px, nz)) pz = nz;
     yaw = heading;
+    if (solid(px, pz)) {
+      const hit = ranges.find(
+        (h) => Math.hypot(px - h.x, pz - h.z) < h.r + 0.2,
+      );
+      if (hit) {
+        const dx = px - hit.x,
+          dz = pz - hit.z,
+          dist = Math.hypot(dx, dz) || 1;
+        px = hit.x + (dx / dist) * (hit.r + 0.35);
+        pz = hit.z + (dz / dist) * (hit.r + 0.35);
+      } else {
+        px = Math.max(-82, Math.min(82, px));
+        pz = Math.max(-56, Math.min(180, pz));
+      }
+      vel *= 0.2;
+    }
     hitProps();
     if (auto && !waiting && Math.abs(vel) < 0.15 && !garageReady) {
       stalled += dt;
